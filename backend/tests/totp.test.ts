@@ -76,7 +76,7 @@ describe("base32", () => {
 describe("otpauthUri", () => {
   it("carries the secret, issuer and an escaped label", () => {
     expect(otpauthUri("ABC", "a+b@example.com")).toBe(
-      "otpauth://totp/Expense%20Tracker%3Aa%2Bb%40example.com?secret=ABC&issuer=Expense%20Tracker",
+      "otpauth://totp/accounting3000%3Aa%2Bb%40example.com?secret=ABC&issuer=accounting3000",
     );
   });
 });

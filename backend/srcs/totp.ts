@@ -6,7 +6,7 @@ const TOTP_DIGITS = 6;
 // Codes from the previous and next step are accepted to absorb clock drift.
 const TOTP_WINDOW_STEPS = 1;
 const TOTP_SECRET_BYTES = 20;
-const ISSUER = "Expense Tracker";
+const ISSUER = "accounting3000";
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_CODE_BYTES = 6;
 const ENCRYPTION_KEY_BYTES = 32;

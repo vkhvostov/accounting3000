@@ -1,6 +1,6 @@
 # Defines Prometheus alerts for backend health, database problems and exporter availability.
 groups:
-  - name: expenses3000
+  - name: accounting3000
     rules:
       - alert: BackendDown
         expr: up{job="backend"} == 0

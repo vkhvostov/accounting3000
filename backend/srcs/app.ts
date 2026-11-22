@@ -57,7 +57,7 @@ export function createApp() {
   app.use("/transactions", captureMetricsRoutePrefix, transactionsRouter);
 
   app.get("/", (_, res) => {
-    res.send("Expense Tracker API");
+    res.send("accounting3000 API");
   });
 
   /** Public operational status; component failures contain no internal details. */

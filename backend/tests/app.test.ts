@@ -48,10 +48,10 @@ afterAll(() => server && new Promise<void>((resolve) => server.close(() => resol
 // ─── Root and health ──────────────────────────────────────────────────────────
 
 describe("GET /", () => {
-  it("returns 200 Expense Tracker API", async () => {
+  it("returns 200 accounting3000 API", async () => {
     const res = await fetch(`${base}/`);
     expect(res.status).toBe(200);
-    expect(await res.text()).toBe("Expense Tracker API");
+    expect(await res.text()).toBe("accounting3000 API");
   });
 });
 

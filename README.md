@@ -1,6 +1,6 @@
-# expenses3000
+# accounting3000
 
-expenses3000 is a personal expense tracker for managing accounts, transactions and financial insights.
+accounting3000 is a personal expense tracker for managing accounts, transactions and financial insights.
 
 Forked from an educational project.
 
@@ -73,8 +73,8 @@ When switching from the full stack to development mode, run `make down` first.
 1. Clone the repository and enter its directory:
 
    ```bash
-   git clone https://github.com/vkhvostov/expenses3000.git
-   cd expenses3000
+   git clone https://github.com/vkhvostov/accounting3000.git
+   cd accounting3000
    ```
 
 2. Replace the database, monitoring and Grafana placeholders in the root `.env`, creating it first if needed:
