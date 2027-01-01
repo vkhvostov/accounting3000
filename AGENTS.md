@@ -155,4 +155,4 @@ After editing code, re-read `AGENTS.md` and `README.md`. If your change made any
 
 ## Git
 
-Branch from `main` as `feature/<name>` and open a PR. Commit subjects follow Conventional Commits (`feat(backend): …`, `fix: …`), optionally prefixed with an issue number (`#20 …`).
+Branch from `main` as `feature/<name>` and open a PR. Commit subjects follow Conventional Commits (`feat(backend): …`, `fix: …`), optionally prefixed with an issue number (`#20 …`). Never add `Co-authored-by` or any AI attribution trailers to git commit messages.
