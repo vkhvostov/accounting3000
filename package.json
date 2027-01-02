@@ -1,0 +1,51 @@
+{
+  "name": "accounting3000",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:studio": "drizzle-kit studio",
+    "user:create": "tsx scripts/create-user.ts",
+    "check:format": "node --experimental-strip-types lib/format.check.mjs",
+    "check:import": "node --experimental-strip-types lib/transaction-import.check.mjs",
+    "check:filters": "node --experimental-strip-types lib/transaction-filters.check.mjs",
+    "check:validation": "node --experimental-strip-types lib/validation.check.mjs && node --experimental-strip-types client-forms.check.mjs",
+    "check:all": "npm run typecheck && npm run lint && npm test && npm run check:format && npm run check:import && npm run check:filters && npm run check:validation"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^17.4.2",
+    "drizzle-orm": "0.45.2",
+    "lucide-react": "^1.52.0",
+    "next": "16.4.6",
+    "next-intl": "^4.14.9",
+    "pg": "^8.23.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-is": "^19.2.8",
+    "recharts": "^3.10.1",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^22.20.5",
+    "@types/pg": "^8.15.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "drizzle-kit": "0.31.10",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "^4",
+    "tsx": "^4.23.12",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.0"
+  }
+}

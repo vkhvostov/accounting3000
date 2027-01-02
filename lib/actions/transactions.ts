@@ -1,0 +1,300 @@
+"use server";
+
+import { randomUUID } from "node:crypto";
+
+import { refresh, revalidatePath } from "next/cache";
+import { getLocale } from "next-intl/server";
+import { z } from "zod";
+
+import { AppError, serverActionFailure } from "@/lib/action-errors";
+import { getAccount, getCurrencies, requireUser } from "@/lib/dal";
+import { findOwnedAccount } from "@/lib/server/db/accounts";
+import {
+  deleteTransaction as deleteTransactionRow,
+  findCategoryTypes,
+  findOwnedTransaction,
+  insertTransaction,
+  insertTransferLegs,
+  updateTransaction as updateTransactionRow,
+} from "@/lib/server/db/transactions";
+import type { ActionResponse } from "@/lib/types";
+import {
+  CATEGORY_TYPES,
+  MAX_NOTES_LENGTH,
+  MAX_TRANSACTION_DESCRIPTION_LENGTH,
+  MAX_TRANSACTION_MERCHANT_LENGTH,
+  changedFields,
+  toPositiveMinorUnits,
+  type EditableTransactionFields,
+  type TransactionErrorCode,
+} from "@/lib/validation";
+
+const CreateTransactionSchema = z.object({
+  type: z.enum(CATEGORY_TYPES, { error: "typeInvalid" satisfies TransactionErrorCode }),
+  amount: z.string(),
+  description: z
+    .string()
+    .trim()
+    .max(MAX_TRANSACTION_DESCRIPTION_LENGTH, { error: "descriptionTooLong" satisfies TransactionErrorCode }),
+  bookedOn: z.iso.date({ error: "dateInvalid" satisfies TransactionErrorCode }),
+  categoryId: z.union([z.literal(""), z.uuid()], { error: "categoryInvalid" satisfies TransactionErrorCode }),
+  merchant: z
+    .string()
+    .trim()
+    .max(MAX_TRANSACTION_MERCHANT_LENGTH, { error: "merchantTooLong" satisfies TransactionErrorCode }),
+  notes: z
+    .string()
+    .trim()
+    .max(MAX_NOTES_LENGTH, { error: "notesTooLong" satisfies TransactionErrorCode }),
+});
+
+export type CreateTransactionInput = Record<keyof z.input<typeof CreateTransactionSchema>, string>;
+
+export async function createTransaction(accountId: string, data: CreateTransactionInput): Promise<ActionResponse> {
+  if (!z.uuid().safeParse(accountId).success) {
+    return { success: false, message: "Account not found", status: 404 };
+  }
+  const parsed = CreateTransactionSchema.safeParse({
+    type: String(data.type),
+    amount: String(data.amount),
+    description: String(data.description),
+    bookedOn: String(data.bookedOn),
+    categoryId: String(data.categoryId),
+    merchant: String(data.merchant),
+    notes: String(data.notes),
+  });
+  const errors: Record<string, string[]> = parsed.success
+    ? {}
+    : (z.flattenError(parsed.error).fieldErrors as Record<string, string[]>);
+
+  try {
+    const [user, account, currencies] = await Promise.all([requireUser(), getAccount(accountId), getCurrencies()]);
+    const minorUnit = currencies.find((c) => c.code === account.currencyCode)?.minorUnit ?? 2;
+    const amount = toPositiveMinorUnits(String(data.amount), minorUnit, await getLocale());
+    if (typeof amount === "string") errors.amount = [amount];
+    if (!parsed.success || typeof amount === "string") return { success: false, message: "Validation failed", errors };
+
+    if (account.isArchived) {
+      throw new AppError(409, "Account is archived. Restore it before adding transactions.");
+    }
+
+    const { type, description, bookedOn, categoryId, merchant, notes } = parsed.data;
+    if (categoryId !== "") {
+      const category = await findCategoryTypes(categoryId, user.id);
+      if (!category || !category.types.includes(type)) {
+        return {
+          success: false,
+          message: "Invalid category for this transaction type",
+          status: 400,
+          errors: { categoryId: ["categoryInvalid"] },
+        };
+      }
+    }
+
+    await insertTransaction({
+      accountId,
+      createdById: user.id,
+      type,
+      amountMinor: type === "expense" ? -amount : amount,
+      description: description || null,
+      merchant: merchant || null,
+      notes: notes || null,
+      bookedOn,
+      categoryId: categoryId || null,
+    });
+  } catch (error) {
+    return serverActionFailure(error, "createTransaction");
+  }
+
+  refresh();
+  revalidatePath("/analytics");
+  return { success: true, message: "Transaction created" };
+}
+
+const UpdateTransactionSchema = CreateTransactionSchema.pick({ description: true, bookedOn: true }).extend({
+  categoryId: CreateTransactionSchema.shape.categoryId.transform((value) => value || null),
+  notes: CreateTransactionSchema.shape.notes.transform((value) => value || null),
+  merchant: CreateTransactionSchema.shape.merchant.transform((value) => value || null),
+});
+
+export type UpdateTransactionInput = Record<"amount" | keyof z.input<typeof UpdateTransactionSchema>, string>;
+
+export async function updateTransaction(
+  transactionId: string,
+  opened: EditableTransactionFields & { amountMinor: number },
+  data: UpdateTransactionInput,
+): Promise<ActionResponse> {
+  if (!z.uuid().safeParse(transactionId).success) {
+    return { success: false, message: "Transaction not found", status: 404 };
+  }
+  const parsed = UpdateTransactionSchema.safeParse({
+    description: String(data.description),
+    merchant: String(data.merchant),
+    bookedOn: String(data.bookedOn),
+    categoryId: String(data.categoryId),
+    notes: String(data.notes),
+  });
+  if (!parsed.success) {
+    return {
+      success: false,
+      message: "Validation failed",
+      errors: z.flattenError(parsed.error).fieldErrors as Record<string, string[]>,
+    };
+  }
+
+  const { amountMinor: originalAmountMinor, ...originalFields } = opened;
+  const updates = changedFields(originalFields, parsed.data);
+
+  try {
+    const user = await requireUser();
+    const owned = await findOwnedTransaction(transactionId, user.id);
+    if (!owned) return { success: false, message: "Transaction not found", status: 404 };
+    const { transaction } = owned;
+    if (transaction.type === "transfer") {
+      return { success: false, message: "Transfers cannot be edited", status: 400 };
+    }
+
+    const [account, currencies, locale] = await Promise.all([
+      getAccount(transaction.accountId),
+      getCurrencies(),
+      getLocale(),
+    ]);
+    const minorUnit = currencies.find((currency) => currency.code === account.currencyCode)?.minorUnit ?? 2;
+    const amount = toPositiveMinorUnits(String(data.amount), minorUnit, locale);
+    if (typeof amount === "string") {
+      return { success: false, message: "Validation failed", errors: { amount: [amount] } };
+    }
+    const amountMinor = transaction.type === "expense" ? -amount : amount;
+    const body = { ...updates, ...(amountMinor === originalAmountMinor ? {} : { amountMinor }) };
+    if (Object.keys(body).length === 0) return { success: true, message: "No changes" };
+
+    if (typeof body.categoryId === "string") {
+      const category = await findCategoryTypes(body.categoryId, user.id);
+      if (!category || !category.types.includes(transaction.type)) {
+        return {
+          success: false,
+          message: "Invalid category for this transaction type",
+          status: 400,
+          errors: { categoryId: ["categoryInvalid"] },
+        };
+      }
+    }
+
+    await updateTransactionRow(transactionId, {
+      ...(body.amountMinor === undefined ? {} : { amountMinor: body.amountMinor }),
+      ...(body.description === undefined ? {} : { description: body.description || null }),
+      ...(body.merchant === undefined ? {} : { merchant: body.merchant }),
+      ...(body.bookedOn === undefined ? {} : { bookedOn: body.bookedOn }),
+      ...(body.categoryId === undefined ? {} : { categoryId: body.categoryId }),
+      ...(body.notes === undefined ? {} : { notes: body.notes }),
+      updatedAt: new Date(),
+    });
+  } catch (error) {
+    return serverActionFailure(error, "updateTransaction");
+  }
+
+  refresh();
+  revalidatePath("/analytics");
+  return { success: true, message: "Transaction updated" };
+}
+
+const CreateTransferSchema = z.object({
+  toAccountId: z.uuid({ error: "toAccountInvalid" satisfies TransactionErrorCode }),
+  description: CreateTransactionSchema.shape.description,
+  bookedOn: CreateTransactionSchema.shape.bookedOn,
+  notes: CreateTransactionSchema.shape.notes,
+});
+
+export type CreateTransferInput = Record<"amount" | "toAmount" | keyof z.input<typeof CreateTransferSchema>, string>;
+
+/** Moves money between two active owned accounts in one atomic statement. */
+export async function createTransfer(fromAccountId: string, data: CreateTransferInput): Promise<ActionResponse> {
+  if (!z.uuid().safeParse(fromAccountId).success) {
+    return { success: false, message: "Account not found", status: 404 };
+  }
+  const parsed = CreateTransferSchema.safeParse({
+    toAccountId: String(data.toAccountId),
+    description: String(data.description),
+    bookedOn: String(data.bookedOn),
+    notes: String(data.notes),
+  });
+  const errors: Record<string, string[]> = parsed.success
+    ? {}
+    : (z.flattenError(parsed.error).fieldErrors as Record<string, string[]>);
+  if (String(data.toAccountId) === fromAccountId) errors.toAccountId = ["toAccountInvalid"];
+
+  try {
+    const [user, fromAccount, toAccount, currencies] = await Promise.all([
+      requireUser(),
+      getAccount(fromAccountId),
+      parsed.success ? findOwnedAccount(parsed.data.toAccountId, (await requireUser()).id) : undefined,
+      getCurrencies(),
+    ]);
+    if (parsed.success && !toAccount) errors.toAccountId = ["toAccountInvalid"];
+    const minorUnitOf = (currencyCode: string) => currencies.find((c) => c.code === currencyCode)?.minorUnit ?? 2;
+    const locale = await getLocale();
+    const fromAmount = toPositiveMinorUnits(String(data.amount), minorUnitOf(fromAccount.currencyCode), locale);
+    if (typeof fromAmount === "string") errors.amount = [fromAmount];
+    const sameCurrency = !toAccount || toAccount.currencyCode === fromAccount.currencyCode;
+    const toAmount = sameCurrency
+      ? fromAmount
+      : toPositiveMinorUnits(String(data.toAmount), minorUnitOf(toAccount.currencyCode), locale);
+    if (typeof toAmount === "string" && !sameCurrency) errors.toAmount = [toAmount];
+    if (
+      !parsed.success ||
+      !toAccount ||
+      Object.keys(errors).length > 0 ||
+      typeof fromAmount === "string" ||
+      typeof toAmount === "string"
+    ) {
+      return { success: false, message: "Validation failed", errors };
+    }
+
+    if (fromAccount.isArchived || toAccount.isArchived) {
+      throw new AppError(409, "Account is archived. Restore it before making transfers.");
+    }
+
+    const { toAccountId, description, bookedOn, notes } = parsed.data;
+    const transferGroupId = randomUUID();
+    const shared = {
+      createdById: user.id,
+      type: "transfer" as const,
+      transferGroupId,
+      categoryId: null,
+      description: description || null,
+      notes: notes || null,
+      merchant: null,
+      bookedOn,
+    };
+
+    await insertTransferLegs([
+      { ...shared, accountId: fromAccountId, amountMinor: -fromAmount },
+      { ...shared, accountId: toAccountId, amountMinor: toAmount },
+    ]);
+  } catch (error) {
+    return serverActionFailure(error, "createTransfer");
+  }
+
+  refresh();
+  return { success: true, message: "Transfer created" };
+}
+
+export async function deleteTransaction(transactionId: string): Promise<ActionResponse> {
+  if (!z.uuid().safeParse(transactionId).success) {
+    return { success: false, message: "Invalid transaction id", status: 400 };
+  }
+
+  try {
+    const user = await requireUser();
+    const owned = await findOwnedTransaction(transactionId, user.id);
+    if (owned) {
+      await deleteTransactionRow(owned.transaction);
+    }
+  } catch (error) {
+    return serverActionFailure(error, "deleteTransaction");
+  }
+
+  refresh();
+  revalidatePath("/analytics");
+  return { success: true, message: "Transaction deleted" };
+}
