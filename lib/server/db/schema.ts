@@ -158,6 +158,8 @@ export const transactions = pgTable(
     occurredAt: timestamp("occurred_at", { withTimezone: true }),
     // Deterministic fingerprint for imported transactions; null for manual entries.
     importHash: text("import_hash"),
+    // Normalized lowercase household tags (e.g. ["vacation", "tax"]).
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -174,6 +176,7 @@ export const transactions = pgTable(
     uniqueIndex("transaction_account_import_hash_unique")
       .on(table.accountId, table.importHash)
       .where(sql`${table.importHash} IS NOT NULL`),
+    index("transaction_tags_gin_idx").using("gin", table.tags),
   ],
 );
 
@@ -226,3 +229,93 @@ export const categorizationRules = pgTable(
 
 export type CategorizationRuleRow = typeof categorizationRules.$inferSelect;
 export type NewCategorizationRule = typeof categorizationRules.$inferInsert;
+
+/** Monthly household spending limit per expense category, denominated in the household base currency. */
+export const categoryBudgets = pgTable(
+  "category_budget",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    categoryId: uuid("category_id")
+      .notNull()
+      .references(() => categories.id, { onDelete: "cascade" }),
+    monthlyLimitMinor: bigint("monthly_limit_minor", { mode: "number" }).notNull(),
+    createdById: uuid("created_by_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("category_budget_limit_positive", sql`${table.monthlyLimitMinor} > 0`),
+    uniqueIndex("category_budget_category_id_unique").on(table.categoryId),
+  ],
+);
+
+export type CategoryBudgetRow = typeof categoryBudgets.$inferSelect;
+export type NewCategoryBudget = typeof categoryBudgets.$inferInsert;
+
+/** Planned / recurring expenses, incomes, and transfers (rent, mortgage, investment savings plans, subscriptions). */
+export const recurringTransactions = pgTable(
+  "recurring_transaction",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    toAccountId: uuid("to_account_id").references(() => accounts.id, { onDelete: "set null" }),
+    categoryId: uuid("category_id").references(() => categories.id, { onDelete: "set null" }),
+    createdById: uuid("created_by_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    /** Always positive magnitude in the source account's minor units. */
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    description: text("description").notNull(),
+    merchant: text("merchant_name"),
+    notes: text("notes"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    cadence: text("cadence").notNull(),
+    nextRunOn: date("next_run_on").notNull(),
+    autoPost: boolean("auto_post").notNull().default(false),
+    isActive: boolean("is_active").notNull().default(true),
+    lastRunOn: date("last_run_on"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("recurring_type_valid", sql`${table.type} IN ('expense', 'income', 'transfer')`),
+    check("recurring_amount_positive", sql`${table.amountMinor} > 0`),
+    check("recurring_cadence_valid", sql`${table.cadence} IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly')`),
+    check(
+      "recurring_transfer_target",
+      sql`(${table.type} = 'transfer' AND ${table.toAccountId} IS NOT NULL AND ${table.toAccountId} <> ${table.accountId}) OR (${table.type} <> 'transfer' AND ${table.toAccountId} IS NULL)`,
+    ),
+    index("recurring_transaction_next_run_idx").on(table.isActive, table.nextRunOn),
+  ],
+);
+
+export type RecurringTransactionRow = typeof recurringTransactions.$inferSelect;
+export type NewRecurringTransaction = typeof recurringTransactions.$inferInsert;
+
+/** Personal API / Webhook tokens (e.g. Apple Pay iOS Shortcuts / Android Tasker); only SHA-256 hash is stored. */
+export const apiTokens = pgTable(
+  "api_token",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    defaultAccountId: uuid("default_account_id").references(() => accounts.id, { onDelete: "set null" }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("api_token_hash_unique").on(table.tokenHash),
+    index("api_token_user_id_idx").on(table.userId),
+  ],
+);
+
+export type ApiTokenRow = typeof apiTokens.$inferSelect;
+export type NewApiToken = typeof apiTokens.$inferInsert;

@@ -154,6 +154,7 @@ erDiagram
         bigint amount_minor
         date booked_on
         text import_hash "nullable, unique per account"
+        text[] tags
     }
     import_template {
         uuid id PK
@@ -170,5 +171,31 @@ erDiagram
         uuid category_id FK
         integer priority
         uuid created_by_id FK
+    }
+    category_budget {
+        uuid id PK
+        uuid category_id UK
+        bigint monthly_limit_minor
+        uuid created_by_id FK
+    }
+    recurring_transaction {
+        uuid id PK
+        uuid account_id FK
+        uuid to_account_id FK "nullable"
+        uuid category_id FK "nullable"
+        text type
+        bigint amount_minor
+        text cadence
+        date next_run_on
+        boolean auto_post
+        boolean is_active
+    }
+    api_token {
+        uuid id PK
+        uuid user_id FK
+        text name
+        text token_hash UK
+        uuid default_account_id FK "nullable"
+        timestamptz last_used_at
     }
 ```

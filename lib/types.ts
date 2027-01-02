@@ -68,6 +68,7 @@ export type Transaction = {
   description: string | null;
   merchant: string | null;
   notes: string | null;
+  tags: string[];
   bookedOn: string;
   occurredAt: string | null;
   createdAt: string;
@@ -120,4 +121,41 @@ export type Currency = {
   name: string;
   symbol: string;
   minorUnit: number;
+};
+
+/** Monthly household spending limit for one category (in household base currency minor units). */
+export type CategoryBudget = {
+  id: string;
+  categoryId: string;
+  monthlyLimitMinor: number;
+  updatedAt: string;
+};
+
+/** Planned or recurring household transaction (expense, income, or transfer). */
+export type RecurringTransaction = {
+  id: string;
+  accountId: string;
+  toAccountId: string | null;
+  categoryId: string | null;
+  type: TransactionType;
+  /** Positive magnitude in source account minor units. */
+  amountMinor: number;
+  description: string;
+  merchant: string | null;
+  notes: string | null;
+  tags: string[];
+  cadence: "weekly" | "biweekly" | "monthly" | "quarterly" | "yearly";
+  nextRunOn: string;
+  autoPost: boolean;
+  isActive: boolean;
+  lastRunOn: string | null;
+};
+
+/** Metadata of a personal webhook/API token (never exposes the raw secret). */
+export type ApiTokenSummary = {
+  id: string;
+  name: string;
+  defaultAccountId: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
 };

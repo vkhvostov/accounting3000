@@ -162,6 +162,13 @@
       "when": 1798910000000,
       "tag": "0022_import_templates_and_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798940000000,
+      "tag": "0023_budgets_recurring_tags_tokens",
+      "breakpoints": true
     }
   ]
 }

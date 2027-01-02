@@ -29,16 +29,19 @@ import {
   getAccountBalance,
   getAccounts,
   getCategories,
+  getCategoryBudgets,
   getCurrencies,
   getCurrentUser,
   getHouseholdExchangeRates,
   getHouseholdMemberCount,
+  getRecurringTransactions,
   getTransactionPage,
   getTransactionSummary,
   notFoundOnMissingResource,
 } from "@/lib/dal";
 import { currentMonth, monthRange, netChange, summarizeMonth } from "@/lib/dashboard";
 import { formatAmount, transactionLabel } from "@/lib/format";
+import { budgetProgressPercent } from "@/lib/planning";
 import type { Account, Category, Transaction, TransactionSummaryRow } from "@/lib/types";
 import type { AccountType } from "@/lib/validation";
 
@@ -202,7 +205,7 @@ export default async function DashboardPage({
     });
 
   const balanceTargetAccounts = selectedAccount ? [selectedAccount] : accounts;
-  const [thisMonthRaw, lastMonthRaw, latest, accountBalances] = await Promise.all([
+  const [thisMonthRaw, lastMonthRaw, latest, accountBalances, budgets, recurringSchedules] = await Promise.all([
     summary(monthRange(year, month)),
     summary(monthRange(year, month - 1)).catch(() => null),
     getTransactionPage({
@@ -218,6 +221,8 @@ export default async function DashboardPage({
         ),
       ),
     ),
+    selectedAccount ? Promise.resolve([]) : getCategoryBudgets(),
+    getRecurringTransactions(),
   ]);
 
   const categories = new Map(categoryList.map((category) => [category.id, category]));
@@ -421,6 +426,88 @@ export default async function DashboardPage({
                     </li>
                   );
                 })}
+              </ul>
+            </Card>
+          )}
+          {!selectedAccount && budgets.length > 0 && (
+            <Card as="section" className="p-[18px] sm:p-6">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className={cardTitleClassName}>{t("planning.budgets.title")}</h2>
+                <Link
+                  href="/planning"
+                  className="focus-ring flex items-center gap-1 rounded-sm text-[13px] font-semibold text-primary hover:underline dark:text-accent-foreground"
+                >
+                  {t("dashboard.openPlanning")}
+                  <ArrowRight size={14} aria-hidden />
+                </Link>
+              </div>
+              <ul className="space-y-3">
+                {budgets.slice(0, 4).map((budget) => {
+                  const category = categories.get(budget.categoryId);
+                  if (!category) return null;
+                  const spent = spending.find((row) => row.categoryId === budget.categoryId)?.amountMinor ?? 0;
+                  const pct = budgetProgressPercent(spent, budget.monthlyLimitMinor);
+                  const barTone = pct >= 100 ? "bg-destructive" : pct >= 80 ? "bg-amber-500" : "bg-success";
+                  return (
+                    <li key={budget.id}>
+                      <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate font-semibold">
+                          <bdi>{category.name}</bdi>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          <strong className="text-foreground">{money(spent)}</strong> / {money(budget.monthlyLimitMinor)} ({pct}%)
+                        </span>
+                      </div>
+                      <div aria-hidden className={barTrackClassName}>
+                        <div className={`${barTone} ${barFillClassName}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          )}
+
+          {recurringSchedules.some((item) => item.isActive && (!selectedAccount || item.accountId === selectedAccount.id)) && (
+            <Card as="section" className="p-[18px] sm:p-6">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className={cardTitleClassName}>{t("dashboard.upcomingBills")}</h2>
+                <Link
+                  href="/planning"
+                  className="focus-ring flex items-center gap-1 rounded-sm text-[13px] font-semibold text-primary hover:underline dark:text-accent-foreground"
+                >
+                  {t("dashboard.openPlanning")}
+                  <ArrowRight size={14} aria-hidden />
+                </Link>
+              </div>
+              <ul className="divide-y divide-border">
+                {recurringSchedules
+                  .filter((item) => item.isActive && (!selectedAccount || item.accountId === selectedAccount.id))
+                  .slice(0, 4)
+                  .map((item) => {
+                    const acc = accountsById.get(item.accountId);
+                    const signed = item.type === "expense" ? -item.amountMinor : item.amountMinor;
+                    return (
+                      <li key={item.id} className="flex items-center justify-between gap-3 py-2 text-[13px]">
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">
+                            <bdi>{item.description}</bdi>
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {item.nextRunOn}
+                            {acc ? ` · ${acc.name}` : ""}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 font-semibold tabular-nums ${
+                            item.type === "income" ? "text-success" : ""
+                          }`}
+                        >
+                          {acc ? moneyFor(signed, acc.currencyCode) : money(signed)}
+                        </span>
+                      </li>
+                    );
+                  })}
               </ul>
             </Card>
           )}

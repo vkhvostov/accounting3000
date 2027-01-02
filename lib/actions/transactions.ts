@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { AppError, serverActionFailure } from "@/lib/action-errors";
 import { getAccount, getCurrencies, requireUser } from "@/lib/dal";
+import { normalizeTags } from "@/lib/planning";
 import { findAccessibleAccount } from "@/lib/server/db/accounts";
 import {
   deleteTransaction as deleteTransactionRow,
@@ -50,7 +51,9 @@ const CreateTransactionSchema = z.object({
     .max(MAX_NOTES_LENGTH, { error: "notesTooLong" satisfies TransactionErrorCode }),
 });
 
-export type CreateTransactionInput = Record<keyof z.input<typeof CreateTransactionSchema>, string>;
+export type CreateTransactionInput = Record<keyof z.input<typeof CreateTransactionSchema>, string> & {
+  tags?: string;
+};
 
 export async function createTransaction(accountId: string, data: CreateTransactionInput): Promise<ActionResponse> {
   if (!z.uuid().safeParse(accountId).success) {
@@ -101,6 +104,7 @@ export async function createTransaction(accountId: string, data: CreateTransacti
       description: description || null,
       merchant: merchant || null,
       notes: notes || null,
+      tags: normalizeTags(data.tags),
       bookedOn,
       categoryId: categoryId || null,
     });
@@ -110,6 +114,7 @@ export async function createTransaction(accountId: string, data: CreateTransacti
 
   refresh();
   revalidatePath("/dashboard");
+  revalidatePath("/planning");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction created" };
 }
@@ -120,11 +125,13 @@ const UpdateTransactionSchema = CreateTransactionSchema.pick({ description: true
   merchant: CreateTransactionSchema.shape.merchant.transform((value) => value || null),
 });
 
-export type UpdateTransactionInput = Record<"amount" | keyof z.input<typeof UpdateTransactionSchema>, string>;
+export type UpdateTransactionInput = Record<"amount" | keyof z.input<typeof UpdateTransactionSchema>, string> & {
+  tags?: string;
+};
 
 export async function updateTransaction(
   transactionId: string,
-  opened: EditableTransactionFields & { amountMinor: number },
+  opened: EditableTransactionFields & { amountMinor: number; tags?: string[] },
   data: UpdateTransactionInput,
 ): Promise<ActionResponse> {
   if (!z.uuid().safeParse(transactionId).success) {
@@ -145,8 +152,14 @@ export async function updateTransaction(
     };
   }
 
-  const { amountMinor: originalAmountMinor, ...originalFields } = opened;
+  const { amountMinor: originalAmountMinor, tags: originalTags, ...originalFields } = opened;
   const updates = changedFields(originalFields, parsed.data);
+  const nextTags = data.tags === undefined ? undefined : normalizeTags(data.tags);
+  const tagsChanged =
+    nextTags !== undefined &&
+    (originalTags === undefined ||
+      nextTags.length !== originalTags.length ||
+      nextTags.some((tag, i) => tag !== originalTags[i]));
 
   try {
     const user = await requireUser();
@@ -168,7 +181,11 @@ export async function updateTransaction(
       return { success: false, message: "Validation failed", errors: { amount: [amount] } };
     }
     const amountMinor = transaction.type === "expense" ? -amount : amount;
-    const body = { ...updates, ...(amountMinor === originalAmountMinor ? {} : { amountMinor }) };
+    const body = {
+      ...updates,
+      ...(amountMinor === originalAmountMinor ? {} : { amountMinor }),
+      ...(tagsChanged ? { tags: nextTags } : {}),
+    };
     if (Object.keys(body).length === 0) return { success: true, message: "No changes" };
 
     if (typeof body.categoryId === "string") {
@@ -190,6 +207,7 @@ export async function updateTransaction(
       ...(body.bookedOn === undefined ? {} : { bookedOn: body.bookedOn }),
       ...(body.categoryId === undefined ? {} : { categoryId: body.categoryId }),
       ...(body.notes === undefined ? {} : { notes: body.notes }),
+      ...(body.tags === undefined ? {} : { tags: body.tags }),
       updatedAt: new Date(),
     });
   } catch (error) {
@@ -198,6 +216,7 @@ export async function updateTransaction(
 
   refresh();
   revalidatePath("/dashboard");
+  revalidatePath("/planning");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction updated" };
 }
@@ -210,9 +229,11 @@ const UpdateTransferSchema = z.object({
   notes: CreateTransactionSchema.shape.notes,
 });
 
-export type UpdateTransferInput = Record<keyof z.input<typeof UpdateTransferSchema>, string>;
+export type UpdateTransferInput = Record<keyof z.input<typeof UpdateTransferSchema>, string> & {
+  tags?: string;
+};
 
-/** Atomically edits a transfer's amount(s), date, description, and notes across both legs. */
+/** Atomically edits a transfer's amount(s), date, description, notes, and tags across both legs. */
 export async function updateTransfer(transactionId: string, data: UpdateTransferInput): Promise<ActionResponse> {
   if (!z.uuid().safeParse(transactionId).success) {
     return { success: false, message: "Transaction not found", status: 404 };
@@ -275,6 +296,7 @@ export async function updateTransfer(transactionId: string, data: UpdateTransfer
       bookedOn: parsed.data.bookedOn,
       description: parsed.data.description || null,
       notes: parsed.data.notes || null,
+      ...(data.tags === undefined ? {} : { tags: normalizeTags(data.tags) }),
     });
   } catch (error) {
     return serverActionFailure(error, "updateTransfer");
@@ -282,6 +304,7 @@ export async function updateTransfer(transactionId: string, data: UpdateTransfer
 
   refresh();
   revalidatePath("/dashboard");
+  revalidatePath("/planning");
   revalidatePath("/analytics");
   return { success: true, message: "Transfer updated" };
 }
@@ -293,7 +316,9 @@ const CreateTransferSchema = z.object({
   notes: CreateTransactionSchema.shape.notes,
 });
 
-export type CreateTransferInput = Record<"amount" | "toAmount" | keyof z.input<typeof CreateTransferSchema>, string>;
+export type CreateTransferInput = Record<"amount" | "toAmount" | keyof z.input<typeof CreateTransferSchema>, string> & {
+  tags?: string;
+};
 
 /** Moves money between any two active accessible accounts in one atomic statement. */
 export async function createTransfer(fromAccountId: string, data: CreateTransferInput): Promise<ActionResponse> {
@@ -352,6 +377,7 @@ export async function createTransfer(fromAccountId: string, data: CreateTransfer
       description: description || null,
       notes: notes || null,
       merchant: null,
+      tags: normalizeTags(data.tags),
       bookedOn,
     };
 
@@ -365,6 +391,7 @@ export async function createTransfer(fromAccountId: string, data: CreateTransfer
 
   refresh();
   revalidatePath("/dashboard");
+  revalidatePath("/planning");
   return { success: true, message: "Transfer created" };
 }
 
@@ -385,6 +412,7 @@ export async function deleteTransaction(transactionId: string): Promise<ActionRe
 
   refresh();
   revalidatePath("/dashboard");
+  revalidatePath("/planning");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction deleted" };
 }

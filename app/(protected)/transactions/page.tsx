@@ -409,6 +409,19 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
                             <bdi>{tx.notes}</bdi>
                           </div>
                         )}
+                        {tx.tags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {tx.tags.map((tag) => (
+                              <Link
+                                key={tag}
+                                href={transactionsHref({ ...filters, q: `#${tag}`, page: 1 }, account?.id)}
+                                className="rounded bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-ring"
+                              >
+                                #{tag}
+                              </Link>
+                            ))}
+                          </div>
+                        )}
                         {showAuthor && tx.createdByName && (
                           <div className="hidden text-xs text-muted-foreground lg:block">{tx.createdByName}</div>
                         )}

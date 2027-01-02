@@ -1,4 +1,4 @@
-import { Activity, ChartPie, ChevronDown, ChevronRight, Languages, SunMoon, type LucideIcon } from "lucide-react";
+import { Activity, CalendarClock, ChartPie, ChevronDown, ChevronRight, Languages, SunMoon, type LucideIcon } from "lucide-react";
 import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -62,7 +62,16 @@ export default async function MorePage() {
         <ChevronRight size={18} aria-hidden className="ms-auto shrink-0 opacity-80" />
       </Link>
 
-      {/* Analytics has no tab of its own on mobile. */}
+      {/* Planning and Analytics have no tab of their own on mobile. */}
+      <Link
+        href="/planning"
+        className="block rounded-(--radius) border border-border bg-card px-[18px] py-1.5 hover:bg-accent focus-ring"
+      >
+        <SettingRow icon={CalendarClock} label={t("nav.planning")}>
+          <ChevronRight size={18} aria-hidden className="text-muted-foreground" />
+        </SettingRow>
+      </Link>
+
       <Link
         href="/analytics"
         className="block rounded-(--radius) border border-border bg-card px-[18px] py-1.5 hover:bg-accent focus-ring"
