@@ -8,6 +8,7 @@ import { startTransition, useActionState, useEffect, useId, useState, type FormE
 import { flushSync } from "react-dom";
 
 import { formErrorFor } from "@/components/auth/form-parts";
+import { CategoryIcon, categoryTileStyle } from "@/components/categories/category-icon";
 import { DeleteTransactionButton } from "@/components/transactions/delete-transaction-button";
 import { Button } from "@/components/ui/button";
 import { ChoiceGroup, choiceSegmentClassName, choiceSegmentsClassName } from "@/components/ui/choice-group";
@@ -17,7 +18,12 @@ import { useAnnounce } from "@/components/ui/live-status";
 import { Modal } from "@/components/ui/modal";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
-import { createTransaction, createTransfer, updateTransaction } from "@/lib/actions/transactions";
+import { createTransaction, createTransfer, updateTransaction, updateTransfer } from "@/lib/actions/transactions";
+import {
+  evaluateAmountExpression,
+  filterAmountExpressionInput,
+  hasAmountOperator,
+} from "@/lib/amount-expression";
 import { transactionLabel } from "@/lib/format";
 import { LAST_ACCOUNT_COOKIE } from "@/lib/last-account";
 import type { Category, Transaction } from "@/lib/types";
@@ -25,7 +31,6 @@ import {
   MAX_NOTES_LENGTH,
   MAX_TRANSACTION_DESCRIPTION_LENGTH,
   MAX_TRANSACTION_MERCHANT_LENGTH,
-  filterAmountInput,
   amountInputValue,
   toPositiveMinorUnits,
   TRANSACTION_TYPES,
@@ -68,7 +73,10 @@ type FormState = {
 };
 const initialState: FormState = { fieldErrors: {}, error: null };
 
-type CategoryOption = Pick<Category, "id" | "name" | "types">;
+export type CategoryOption = Pick<Category, "id" | "name" | "types"> & {
+  icon?: string;
+  color?: string;
+};
 
 export type AccountOption = {
   id: string;
@@ -78,16 +86,26 @@ export type AccountOption = {
 };
 
 type FormProps = {
-  /** The accounts the transaction can be added to (just the page's account on an account page). */
   accounts: AccountOption[];
-  /** Every active account: a transfer can go to any of them, whichever account the form is fixed to. */
   allAccounts: AccountOption[];
   categories: CategoryOption[];
 };
 
+function formatLocalDate(date: Date): string {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+}
+
 function localToday(): string {
-  const now = new Date();
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+  return formatLocalDate(new Date());
+}
+
+function offsetDate(isoDate: string, daysDelta: number): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const date = new Date(parts[0]!, parts[1]! - 1, parts[2]! + daysDelta);
+  return formatLocalDate(date);
 }
 
 function lastAccountId(): string | undefined {
@@ -96,6 +114,12 @@ function lastAccountId(): string | undefined {
     .split("; ")
     .find((cookie) => cookie.startsWith(prefix))
     ?.slice(prefix.length);
+}
+
+/** Resolves arithmetic expressions like `12.50+4.20` to a decimal string when possible. */
+function resolveAmountField(raw: string, minorUnit: number): string {
+  if (!hasAmountOperator(raw)) return raw;
+  return evaluateAmountExpression(raw, minorUnit) ?? raw;
 }
 
 export function NewTransactionButton({
@@ -194,11 +218,13 @@ export function NewTransactionButton({
 export function EditTransactionButton({
   transaction,
   account,
+  transferAccount,
   categories,
   focusAfterDeleteId,
 }: {
   transaction: Transaction;
   account: AccountOption;
+  transferAccount?: AccountOption;
   categories: CategoryOption[];
   focusAfterDeleteId: string;
 }) {
@@ -206,7 +232,6 @@ export function EditTransactionButton({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  // Set when saving finds the transaction deleted elsewhere: closing then reloads the list without it.
   const [gone, setGone] = useState(false);
   const summaryId = useId();
   const description = transactionLabel(
@@ -222,6 +247,8 @@ export function EditTransactionButton({
     router.refresh();
   };
 
+  const allEditAccounts = transferAccount && transferAccount.id !== account.id ? [account, transferAccount] : [account];
+
   return (
     <>
       <IconButton label={t("edit", { description })} onClick={() => setOpen(true)}>
@@ -234,7 +261,11 @@ export function EditTransactionButton({
             <span>{t("form.editTitle")}</span>
             <span
               className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                transaction.type === "expense" ? "bg-destructive/10 text-destructive" : "bg-success-bg text-success"
+                transaction.type === "expense"
+                  ? "bg-destructive/10 text-destructive"
+                  : transaction.type === "income"
+                    ? "bg-success-bg text-success"
+                    : "bg-muted text-foreground"
               }`}
             >
               {t(`form.types.${transaction.type}`)}
@@ -251,8 +282,8 @@ export function EditTransactionButton({
             transaction={transaction}
             summaryId={summaryId}
             accounts={[account]}
-            // The type can't change on edit, and transfers can't be edited, so no transfer target is needed.
-            allAccounts={[account]}
+            allAccounts={allEditAccounts}
+            transferAccount={transferAccount}
             categories={categories}
             focusAfterDeleteId={focusAfterDeleteId}
             onDeleted={() => flushSync(() => setOpen(false))}
@@ -288,6 +319,7 @@ type TransactionFormProps = FormProps & {
     | {
         mode: "edit";
         transaction: Transaction;
+        transferAccount?: AccountOption;
         focusAfterDeleteId: string;
         onDeleted: () => void;
         onGone: () => void;
@@ -301,47 +333,79 @@ function TransactionForm(props: TransactionFormProps) {
   const announce = useAnnounce();
   const idPrefix = useId();
   const fieldId = (name: TransactionFields) => `${idPrefix}-${name}`;
+  const todayIso = props.mode === "create" ? props.today : localToday();
+  const yesterdayIso = offsetDate(todayIso, -1);
 
-  const [values, setValues] = useState<Record<TransactionFields, string>>(() =>
-    props.mode === "create"
-      ? {
-          accountId: props.defaultAccountId,
-          type: "expense",
-          toAccountId: "",
-          amount: "",
-          toAmount: "",
-          description: "",
-          merchant: "",
-          bookedOn: props.today,
-          categoryId: "",
-          notes: "",
-        }
-      : {
-          accountId: props.transaction.accountId,
-          type: props.transaction.type,
-          toAccountId: "",
-          amount: amountInputValue(props.transaction.amountMinor, accounts[0]?.minorUnit ?? 2),
-          toAmount: "",
-          description: props.transaction.description ?? "",
-          merchant: props.transaction.merchant ?? "",
-          bookedOn: props.transaction.bookedOn,
-          categoryId: props.transaction.categoryId ?? "",
-          notes: props.transaction.notes ?? "",
-        },
-  );
+  const editTransferDest =
+    props.mode === "edit" && props.transaction.type === "transfer" ? props.transferAccount : undefined;
+  // When editing a transfer viewed from its destination leg, keep source amount as `amount` and dest as `toAmount`.
+  const editIsDestLeg =
+    props.mode === "edit" &&
+    props.transaction.type === "transfer" &&
+    props.transaction.amountMinor > 0 &&
+    editTransferDest !== undefined;
+
+  const [values, setValues] = useState<Record<TransactionFields, string>>(() => {
+    if (props.mode === "create") {
+      return {
+        accountId: props.defaultAccountId,
+        type: "expense",
+        toAccountId: "",
+        amount: "",
+        toAmount: "",
+        description: "",
+        merchant: "",
+        bookedOn: props.today,
+        categoryId: "",
+        notes: "",
+      };
+    }
+    const primaryMinor =
+      editIsDestLeg && props.transaction.transferAmountMinor != null
+        ? props.transaction.transferAmountMinor
+        : props.transaction.amountMinor;
+    const primaryMinorUnit = editIsDestLeg ? (editTransferDest?.minorUnit ?? 2) : (accounts[0]?.minorUnit ?? 2);
+    const secondaryMinor = editIsDestLeg
+      ? props.transaction.amountMinor
+      : (props.transaction.transferAmountMinor ?? null);
+    const secondaryMinorUnit = editIsDestLeg ? (accounts[0]?.minorUnit ?? 2) : (editTransferDest?.minorUnit ?? 2);
+
+    return {
+      accountId: editIsDestLeg ? editTransferDest.id : props.transaction.accountId,
+      type: props.transaction.type,
+      toAccountId: editIsDestLeg ? props.transaction.accountId : (editTransferDest?.id ?? ""),
+      amount: amountInputValue(primaryMinor, primaryMinorUnit),
+      toAmount: secondaryMinor !== null ? amountInputValue(secondaryMinor, secondaryMinorUnit) : "",
+      description: props.transaction.description ?? "",
+      merchant: props.transaction.merchant ?? "",
+      bookedOn: props.transaction.bookedOn,
+      categoryId: props.transaction.categoryId ?? "",
+      notes: props.transaction.notes ?? "",
+    };
+  });
+
+  const account = allAccounts.find((option) => option.id === values.accountId) ?? accounts[0];
+  const minorUnit = account?.minorUnit ?? 2;
+  const isTransfer = values.type === "transfer";
+  const canTransfer = allAccounts.length >= 2;
+  const toAccount = allAccounts.find((option) => option.id === values.toAccountId);
+  const needsReceivedAmount =
+    isTransfer && toAccount !== undefined && toAccount.currencyCode !== account?.currencyCode;
+
   const field = (name: TransactionFields) => ({
     name,
     value: values[name],
     onChange: (e: { target: { value: string } }) =>
       setValues((prev) => ({
         ...prev,
-        [name]: name === "amount" || name === "toAmount" ? filterAmountInput(e.target.value) : e.target.value,
+        [name]:
+          name === "amount" || name === "toAmount" ? filterAmountExpressionInput(e.target.value) : e.target.value,
       })),
   });
-  // The destination can't be the source account, so a source change may invalidate it.
+
   const changeSourceAccount = (accountId: string) =>
     setValues((prev) => ({ ...prev, accountId, toAccountId: prev.toAccountId === accountId ? "" : prev.toAccountId }));
-  // Keeps the chosen category only if it is also available for the new type. Transfers have none.
+
   const changeType = (type: TransactionType) =>
     setValues((prev) => ({
       ...prev,
@@ -354,23 +418,51 @@ function TransactionForm(props: TransactionFormProps) {
     }));
 
   const [{ fieldErrors, error }, submitAction, isPending] = useActionState(
-    async (_prev: FormState, { accountId, ...submitted }: Record<TransactionFields, string>): Promise<FormState> => {
-      const errors = validateTransaction(
-        { accountId, ...submitted },
-        allAccounts,
-        categories,
-        locale,
-        props.mode === "create" || submitted.categoryId !== (props.transaction.categoryId ?? ""),
-      );
+    async (_prev: FormState, rawSubmitted: Record<TransactionFields, string>): Promise<FormState> => {
+      const resolvedAmount = resolveAmountField(rawSubmitted.amount, minorUnit);
+      const resolvedToAmount = resolveAmountField(rawSubmitted.toAmount, toAccount?.minorUnit ?? 2);
+      const { accountId, ...submitted } = {
+        ...rawSubmitted,
+        amount: resolvedAmount,
+        toAmount: resolvedToAmount,
+      };
+
+      const isEditLoneTransfer =
+        props.mode === "edit" && props.transaction.type === "transfer" && !editTransferDest;
+
+      const errors = isEditLoneTransfer
+        ? (() => {
+            const loneErrors: Partial<Record<TransactionFields, TransactionErrorCode>> = {};
+            const parsedAmount = toPositiveMinorUnits(submitted.amount, minorUnit, locale);
+            if (typeof parsedAmount === "string") loneErrors.amount = parsedAmount;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(submitted.bookedOn)) loneErrors.bookedOn = "dateInvalid";
+            return loneErrors;
+          })()
+        : validateTransaction(
+            { accountId, ...submitted },
+            allAccounts,
+            categories,
+            locale,
+            props.mode === "create" || submitted.categoryId !== (props.transaction.categoryId ?? ""),
+          );
       if (Object.keys(errors).length) return { fieldErrors: errors, error: null };
+
       try {
         const result =
           props.mode === "edit"
-            ? await updateTransaction(
-                props.transaction.id,
-                { ...editableFields(props.transaction), amountMinor: props.transaction.amountMinor },
-                submitted,
-              )
+            ? props.transaction.type === "transfer"
+              ? await updateTransfer(props.transaction.id, {
+                  amount: submitted.amount,
+                  toAmount: submitted.toAmount,
+                  description: submitted.description,
+                  bookedOn: submitted.bookedOn,
+                  notes: submitted.notes,
+                })
+              : await updateTransaction(
+                  props.transaction.id,
+                  { ...editableFields(props.transaction), amountMinor: props.transaction.amountMinor },
+                  submitted,
+                )
             : submitted.type === "transfer"
               ? await createTransfer(accountId, submitted)
               : await createTransaction(accountId, submitted);
@@ -392,15 +484,13 @@ function TransactionForm(props: TransactionFormProps) {
           onDone();
           return initialState;
         }
-        const fieldErrors = Object.fromEntries(
+        const serverFieldErrors = Object.fromEntries(
           Object.entries(result.errors ?? {})
-            .map(([field, codes]) => [field, codes.find(isTransactionErrorCode)] as const)
+            .map(([fieldName, codes]) => [fieldName, codes.find(isTransactionErrorCode)] as const)
             .filter(([, code]) => code),
         );
-        if (Object.keys(fieldErrors).length > 0) return { fieldErrors, error: null };
-        // 409: the account was archived since the page loaded.
+        if (Object.keys(serverFieldErrors).length > 0) return { fieldErrors: serverFieldErrors, error: null };
         if (result.status === 409) return { fieldErrors: {}, error: "accountArchived" };
-        // 404 on edit: the transaction was deleted elsewhere (e.g. another tab).
         if (props.mode === "edit" && result.status === 404) {
           props.onGone();
           return { fieldErrors: {}, error: "notFound" };
@@ -415,23 +505,31 @@ function TransactionForm(props: TransactionFormProps) {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const resolvedAmount = resolveAmountField(values.amount, minorUnit);
+    const resolvedToAmount = resolveAmountField(values.toAmount, toAccount?.minorUnit ?? 2);
+    const nextValues = { ...values, amount: resolvedAmount, toAmount: resolvedToAmount };
+    if (resolvedAmount !== values.amount || resolvedToAmount !== values.toAmount) {
+      setValues(nextValues);
+    }
+
     if (
       props.mode === "edit" &&
-      toPositiveMinorUnits(values.amount, minorUnit, locale) === Math.abs(props.transaction.amountMinor) &&
+      props.transaction.type !== "transfer" &&
+      toPositiveMinorUnits(nextValues.amount, minorUnit, locale) === Math.abs(props.transaction.amountMinor) &&
       Object.keys(
         changedFields(editableFields(props.transaction), {
-          description: values.description.trim(),
-          merchant: values.merchant.trim(),
-          bookedOn: values.bookedOn,
-          categoryId: values.categoryId,
-          notes: values.notes.trim(),
+          description: nextValues.description.trim(),
+          merchant: nextValues.merchant.trim(),
+          bookedOn: nextValues.bookedOn,
+          categoryId: nextValues.categoryId,
+          notes: nextValues.notes.trim(),
         }),
       ).length === 0
     ) {
       onDone();
       return;
     }
-    startTransition(() => submitAction(values));
+    startTransition(() => submitAction(nextValues));
   }
 
   useEffect(() => {
@@ -444,21 +542,24 @@ function TransactionForm(props: TransactionFormProps) {
     if (firstInvalid) document.getElementById(`${idPrefix}-${firstInvalid}`)?.focus();
   }, [fieldErrors, idPrefix]);
 
-  const account = accounts.find((option) => option.id === values.accountId);
-  const minorUnit = account?.minorUnit ?? 2;
-  const isTransfer = values.type === "transfer";
-  // A transfer needs a second account to go to.
-  const canTransfer = allAccounts.length >= 2;
-  const toAccount = allAccounts.find((option) => option.id === values.toAccountId);
-  // Across currencies the amount received is entered separately; within one it is the amount sent.
-  const needsReceivedAmount = isTransfer && toAccount !== undefined && toAccount.currencyCode !== account?.currencyCode;
   const errorText = (code?: TransactionErrorCode, forMinorUnit = minorUnit) =>
     code &&
     t(`errors.${code}`, {
       digits: forMinorUnit,
       example: (12.5).toFixed(forMinorUnit),
-      max: code === "notesTooLong" ? MAX_NOTES_LENGTH : code === "merchantTooLong" ? MAX_TRANSACTION_MERCHANT_LENGTH : MAX_TRANSACTION_DESCRIPTION_LENGTH,
+      max:
+        code === "notesTooLong"
+          ? MAX_NOTES_LENGTH
+          : code === "merchantTooLong"
+            ? MAX_TRANSACTION_MERCHANT_LENGTH
+            : MAX_TRANSACTION_DESCRIPTION_LENGTH,
     });
+
+  const amountPreview = hasAmountOperator(values.amount) ? evaluateAmountExpression(values.amount, minorUnit) : null;
+  const toAmountPreview =
+    needsReceivedAmount && hasAmountOperator(values.toAmount)
+      ? evaluateAmountExpression(values.toAmount, toAccount.minorUnit)
+      : null;
 
   const byName = new Intl.Collator(locale).compare;
   const typeCategories = categories
@@ -470,34 +571,6 @@ function TransactionForm(props: TransactionFormProps) {
       <fieldset disabled={isPending}>
         <FormAlert message={error && t(`errors.${error}`)} />
         {accounts.length <= 1 && <FormAlert message={errorText(fieldErrors.accountId) ?? null} />}
-
-        {accounts.length > 1 ? (
-          <SelectField
-            id={fieldId("accountId")}
-            {...field("accountId")}
-            onChange={(e) => changeSourceAccount(e.target.value)}
-            label={isTransfer ? t("form.fromAccount") : t("form.account")}
-            error={errorText(fieldErrors.accountId)}
-          >
-            {accounts.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.name}
-              </option>
-            ))}
-          </SelectField>
-        ) : (
-          <dl id={summaryId}>
-            <div className="mb-[18px]">
-              <dt className="mb-[7px] text-[13px] font-semibold">
-                {isTransfer ? t("form.fromAccount") : t("form.account")}
-              </dt>{" "}
-              <dd className="flex items-center gap-2 text-sm font-semibold">
-                <Wallet size={16} aria-hidden className="shrink-0 text-muted-foreground" />
-                <bdi className="min-w-0 break-words">{account?.name}</bdi>
-              </dd>
-            </div>
-          </dl>
-        )}
 
         {props.mode === "create" && (
           <>
@@ -515,9 +588,7 @@ function TransactionForm(props: TransactionFormProps) {
                       id={index === 0 ? fieldId("type") : undefined}
                       className="peer sr-only"
                     />
-                    <span className={choiceSegmentClassName}>
-                      {t(`form.types.${type}`)}
-                    </span>
+                    <span className={choiceSegmentClassName}>{t(`form.types.${type}`)}</span>
                   </label>
                 ))}
               </div>
@@ -525,101 +596,249 @@ function TransactionForm(props: TransactionFormProps) {
             {!canTransfer && (
               <p className="-mt-3 mb-[18px] text-xs text-muted-foreground">{t("form.transferNeedsTwoAccounts")}</p>
             )}
-
-            {isTransfer && (
-              <SelectField
-                id={fieldId("toAccountId")}
-                {...field("toAccountId")}
-                label={t("form.toAccount")}
-                error={errorText(fieldErrors.toAccountId)}
-              >
-                <option value="">{t("form.chooseAccount")}</option>
-                {allAccounts
-                  .filter((option) => option.id !== values.accountId)
-                  .map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.name}
-                    </option>
-                  ))}
-              </SelectField>
-            )}
           </>
         )}
 
         <TextField
           id={fieldId("amount")}
           {...field("amount")}
+          onBlur={() => {
+            if (amountPreview !== null) setValues((prev) => ({ ...prev, amount: amountPreview }));
+          }}
           data-autofocus
           label={t(isTransfer ? "form.amountSent" : "form.amount", { currency: account?.currencyCode ?? "" })}
           type="text"
           dir="ltr"
-          inputMode={minorUnit === 0 ? "numeric" : "decimal"}
+          inputMode="text"
           autoComplete="off"
           required
           placeholder={(0).toFixed(minorUnit)}
+          hint={
+            amountPreview !== null
+              ? `= ${amountPreview} ${account?.currencyCode ?? ""}`
+              : t("form.amountCalculatorHint")
+          }
           error={errorText(fieldErrors.amount)}
         />
+
         {needsReceivedAmount && (
           <TextField
             id={fieldId("toAmount")}
             {...field("toAmount")}
+            onBlur={() => {
+              if (toAmountPreview !== null) setValues((prev) => ({ ...prev, toAmount: toAmountPreview }));
+            }}
             label={t("form.amountReceived", { currency: toAccount.currencyCode })}
             type="text"
             dir="ltr"
-            inputMode={toAccount.minorUnit === 0 ? "numeric" : "decimal"}
+            inputMode="text"
             autoComplete="off"
             required
             placeholder={(0).toFixed(toAccount.minorUnit)}
+            hint={toAmountPreview !== null ? `= ${toAmountPreview} ${toAccount.currencyCode}` : undefined}
             error={errorText(fieldErrors.toAmount, toAccount.minorUnit)}
           />
         )}
 
-        <TextField
-          id={fieldId("description")}
-          {...field("description")}
-          label={t("form.description")}
-          type="text"
-          maxLength={MAX_TRANSACTION_DESCRIPTION_LENGTH}
-          placeholder={t("form.descriptionPlaceholder")}
-          error={errorText(fieldErrors.description)}
-        />
-
         {!isTransfer && (
-          <TextField
-            id={fieldId("merchant")}
-            {...field("merchant")}
-            label={t("form.merchant")}
-            type="text"
-            maxLength={MAX_TRANSACTION_MERCHANT_LENGTH}
-            error={errorText(fieldErrors.merchant)}
-          />
+          <div className="mb-[18px]">
+            <div className="mb-[7px] flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold">{t("form.category")}</span>
+              {values.categoryId && (
+                <button
+                  type="button"
+                  onClick={() => setValues((prev) => ({ ...prev, categoryId: "" }))}
+                  className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {t("form.noCategory")}
+                </button>
+              )}
+            </div>
+            {typeCategories.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{t("form.noCategoriesHint", { type: values.type })}</p>
+            ) : (
+              <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-[11px] border border-border bg-field/60 p-2">
+                {typeCategories.map((category) => {
+                  const selected = values.categoryId === category.id;
+                  return (
+                    <button
+                      key={category.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setValues((prev) => ({
+                          ...prev,
+                          categoryId: prev.categoryId === category.id ? "" : category.id,
+                        }))
+                      }
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-ring ${
+                        selected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-foreground hover:bg-accent"
+                      }`}
+                    >
+                      {category.icon && category.color ? (
+                        <span
+                          aria-hidden
+                          className="flex size-4 shrink-0 items-center justify-center rounded-full"
+                          style={categoryTileStyle(category.color)}
+                        >
+                          <CategoryIcon icon={category.icon} size={10} />
+                        </span>
+                      ) : null}
+                      <span>{category.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {fieldErrors.categoryId && (
+              <p className="mt-1.5 text-caption font-medium text-destructive">{errorText(fieldErrors.categoryId)}</p>
+            )}
+          </div>
+        )}
+
+        <div className="grid gap-x-4 sm:grid-cols-2">
+          {props.mode === "create" && accounts.length > 1 ? (
+            <SelectField
+              id={fieldId("accountId")}
+              {...field("accountId")}
+              onChange={(e) => changeSourceAccount(e.target.value)}
+              label={isTransfer ? t("form.fromAccount") : t("form.account")}
+              error={errorText(fieldErrors.accountId)}
+            >
+              {accounts.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name} ({option.currencyCode})
+                </option>
+              ))}
+            </SelectField>
+          ) : (
+            <dl id={summaryId} className="mb-[18px]">
+              <dt className="mb-[7px] text-[13px] font-semibold">
+                {isTransfer ? t("form.fromAccount") : t("form.account")}
+              </dt>
+              <dd className="flex items-center gap-2 py-2 text-sm font-semibold">
+                <Wallet size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+                <bdi className="min-w-0 break-words">
+                  {account?.name}
+                  {isTransfer && toAccount ? ` → ${toAccount.name}` : ""}
+                </bdi>
+              </dd>
+            </dl>
+          )}
+
+          {props.mode === "create" && isTransfer ? (
+            <SelectField
+              id={fieldId("toAccountId")}
+              {...field("toAccountId")}
+              label={t("form.toAccount")}
+              error={errorText(fieldErrors.toAccountId)}
+            >
+              <option value="">{t("form.chooseAccount")}</option>
+              {allAccounts
+                .filter((option) => option.id !== values.accountId)
+                .map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name} ({option.currencyCode})
+                  </option>
+                ))}
+            </SelectField>
+          ) : (
+            <div>
+              <TextField
+                id={fieldId("bookedOn")}
+                {...field("bookedOn")}
+                label={t("form.date")}
+                type="date"
+                required
+                error={errorText(fieldErrors.bookedOn)}
+              />
+              <div className="-mt-3 mb-[18px] flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setValues((prev) => ({ ...prev, bookedOn: todayIso }))}
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    values.bookedOn === todayIso
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("form.today")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setValues((prev) => ({ ...prev, bookedOn: yesterdayIso }))}
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    values.bookedOn === yesterdayIso
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("form.yesterday")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {props.mode === "create" && isTransfer && (
+          <div>
+            <TextField
+              id={fieldId("bookedOn")}
+              {...field("bookedOn")}
+              label={t("form.date")}
+              type="date"
+              required
+              error={errorText(fieldErrors.bookedOn)}
+            />
+            <div className="-mt-3 mb-[18px] flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setValues((prev) => ({ ...prev, bookedOn: todayIso }))}
+                className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  values.bookedOn === todayIso
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("form.today")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setValues((prev) => ({ ...prev, bookedOn: yesterdayIso }))}
+                className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  values.bookedOn === yesterdayIso
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("form.yesterday")}
+              </button>
+            </div>
+          </div>
         )}
 
         <div className={`grid gap-x-4 ${isTransfer ? "" : "sm:grid-cols-2"}`}>
           <TextField
-            id={fieldId("bookedOn")}
-            {...field("bookedOn")}
-            label={t("form.date")}
-            type="date"
-            required
-            error={errorText(fieldErrors.bookedOn)}
+            id={fieldId("description")}
+            {...field("description")}
+            label={t("form.description")}
+            type="text"
+            maxLength={MAX_TRANSACTION_DESCRIPTION_LENGTH}
+            placeholder={t("form.descriptionPlaceholder")}
+            error={errorText(fieldErrors.description)}
           />
+
           {!isTransfer && (
-            <SelectField
-              id={fieldId("categoryId")}
-              {...field("categoryId")}
-              label={t("form.category")}
-              required={false}
-              hint={typeCategories.length === 0 ? t("form.noCategoriesHint", { type: values.type }) : undefined}
-              error={errorText(fieldErrors.categoryId)}
-            >
-              <option value="">{t("form.noCategory")}</option>
-              {typeCategories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </SelectField>
+            <TextField
+              id={fieldId("merchant")}
+              {...field("merchant")}
+              label={t("form.merchant")}
+              type="text"
+              maxLength={MAX_TRANSACTION_MERCHANT_LENGTH}
+              error={errorText(fieldErrors.merchant)}
+            />
           )}
         </div>
 
@@ -630,14 +849,18 @@ function TransactionForm(props: TransactionFormProps) {
           <textarea
             id={fieldId("notes")}
             {...field("notes")}
-            rows={3}
+            rows={2}
             maxLength={MAX_NOTES_LENGTH}
             aria-invalid={fieldErrors.notes ? true : undefined}
             aria-describedby={fieldErrors.notes ? `${idPrefix}-notes-error` : undefined}
             placeholder={t("form.notesPlaceholder")}
-            className="block w-full resize-y rounded-[11px] border border-input bg-field px-[15px] py-[13px] text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring"
+            className="block w-full resize-y rounded-[11px] border border-input bg-field px-[15px] py-[11px] text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring"
           />
-          {fieldErrors.notes && <p id={`${idPrefix}-notes-error`} className="mt-1.5 text-caption font-medium text-destructive">{errorText(fieldErrors.notes)}</p>}
+          {fieldErrors.notes && (
+            <p id={`${idPrefix}-notes-error`} className="mt-1.5 text-caption font-medium text-destructive">
+              {errorText(fieldErrors.notes)}
+            </p>
+          )}
         </div>
 
         <div className="mt-2 flex gap-3">

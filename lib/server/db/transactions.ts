@@ -19,36 +19,49 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { TransactionImport } from "../transaction-import";
 import { toSafeMoneyNumber, type AnalyticsFilters, type Granularity } from "../validation";
+import { accessibleAccountCondition } from "./accounts";
 import { getDb } from "./client";
-import { accounts, categories, currencies, transactions, type NewTransaction, type TransactionRow } from "./schema";
+import { accounts, appUsers, categories, currencies, transactions, type NewTransaction, type TransactionRow } from "./schema";
 
-/** Finds a transaction only when its account belongs to the authenticated user, including archived accounts. */
-export async function findOwnedTransaction(transactionId: string, userId: string) {
+/** Finds a transaction when its account is accessible (owned or shared), including archived accounts. */
+export async function findAccessibleTransaction(transactionId: string, userId: string) {
   const [transaction] = await getDb()
     .select({ transaction: getTableColumns(transactions), accountIsArchived: accounts.isArchived })
     .from(transactions)
     .innerJoin(accounts, eq(transactions.accountId, accounts.id))
-    .where(and(eq(transactions.id, transactionId), eq(accounts.userId, userId)))
+    .where(and(eq(transactions.id, transactionId), accessibleAccountCondition(userId)))
     .limit(1);
 
   return transaction;
 }
 
-/** Finds the types of a category owned by the user. */
-export async function findCategoryTypes(categoryId: string, userId: string) {
+/** Finds all legs of a transfer group together with their account currencies. */
+export async function findTransferLegs(transferGroupId: string, userId: string) {
+  return getDb()
+    .select({
+      transaction: getTableColumns(transactions),
+      currencyCode: accounts.currencyCode,
+      accountIsArchived: accounts.isArchived,
+    })
+    .from(transactions)
+    .innerJoin(accounts, eq(transactions.accountId, accounts.id))
+    .where(and(eq(transactions.transferGroupId, transferGroupId), accessibleAccountCondition(userId)));
+}
+
+/** Finds the allowed types of a shared household category. */
+export async function findCategoryTypes(categoryId: string) {
   const [category] = await getDb()
     .select({ types: categories.types })
     .from(categories)
-    .where(and(eq(categories.id, categoryId), eq(categories.userId, userId)))
+    .where(eq(categories.id, categoryId))
     .limit(1);
 
   return category;
 }
 
 /**
- * Lists one filtered, sorted page of transactions, plus the number of matches and the sums of their
- * positive and negative amounts. Across all accounts a transfer is one item: its source leg, with
- * the other leg's account and amount.
+ * Lists one filtered, sorted page of transactions, plus the number of matches, sums, and author name.
+ * Across all accounts a transfer is one item: its source leg, with the other leg's account and amount.
  */
 export async function listTransactions(
   owner: { accountId: string } | { userId: string },
@@ -98,7 +111,7 @@ export async function listTransactions(
       ? eq(transactions.accountId, owner.accountId)
       : inArray(
           transactions.accountId,
-          db.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, owner.userId)),
+          db.select({ id: accounts.id }).from(accounts).where(accessibleAccountCondition(owner.userId)),
         ),
     type === undefined ? undefined : eq(transactions.type, type),
     categoryId === undefined
@@ -129,10 +142,12 @@ export async function listTransactions(
     db
       .select({
         ...getTableColumns(transactions),
+        createdByName: appUsers.displayName,
         transferAccountId: otherLeg.accountId,
         transferAmountMinor: otherLeg.amountMinor,
       })
       .from(transactions)
+      .innerJoin(appUsers, eq(transactions.createdById, appUsers.id))
       .leftJoin(otherLeg, otherLegJoin)
       .where(whereClause)
       .orderBy(
@@ -163,10 +178,10 @@ export async function listTransactions(
   return { items, ...summary };
 }
 
-/** Builds user-scoped reporting conditions; transfers are left out unless `includeTransfers` is set. */
+/** Builds household-accessible reporting conditions; transfers are left out unless `includeTransfers` is set. */
 function reportingConditions(userId: string, filters: Partial<AnalyticsFilters>, includeTransfers = false) {
   return and(
-    eq(accounts.userId, userId),
+    accessibleAccountCondition(userId),
     filters.accountId === undefined ? undefined : eq(accounts.id, filters.accountId),
     filters.categoryId === undefined ? undefined : eq(transactions.categoryId, filters.categoryId),
     filters.type === undefined ? undefined : eq(transactions.type, filters.type),
@@ -182,7 +197,7 @@ export async function summarizeTransactionsByCategory(
   filters: Partial<AnalyticsFilters>,
   includeTransfers = false,
 ) {
-  // ponytail: scans the user's transactions; use pre-aggregated totals if personal-scale reporting becomes slow.
+  // ponytail: scans accessible transactions; use pre-aggregated totals if family-scale reporting becomes slow.
   return getDb()
     .select({
       categoryId: transactions.categoryId,
@@ -237,7 +252,7 @@ export async function transactionTimeSeries(
       .from(accounts)
       .where(
         and(
-          eq(accounts.userId, userId),
+          accessibleAccountCondition(userId),
           filters.accountId === undefined ? undefined : eq(accounts.id, filters.accountId),
         ),
       ),
@@ -267,7 +282,7 @@ export async function transactionTimeSeries(
 
 /** Lists all matching entries, including transfer legs, with display labels and currency precision. */
 export async function transactionsForExport(userId: string, filters: AnalyticsFilters) {
-  // ponytail: buffers the bounded export in memory; stream rows if personal-scale exports outgrow memory.
+  // ponytail: buffers the bounded export in memory; stream rows if family-scale exports outgrow memory.
   return getDb()
     .select({
       account: accounts.name,
@@ -288,13 +303,13 @@ export async function transactionsForExport(userId: string, filters: AnalyticsFi
     .orderBy(transactions.bookedOn, transactions.createdAt, transactions.id);
 }
 
-/** Returns the number of transactions linked to a category, scoped to the owning user via account join. */
+/** Returns the number of accessible transactions linked to a category. */
 export async function countTransactionsByCategory(categoryId: string, userId: string): Promise<number> {
   const [row] = await getDb()
     .select({ n: count() })
     .from(transactions)
     .innerJoin(accounts, eq(transactions.accountId, accounts.id))
-    .where(and(eq(transactions.categoryId, categoryId), eq(accounts.userId, userId)));
+    .where(and(eq(transactions.categoryId, categoryId), accessibleAccountCondition(userId)));
   return row?.n ?? 0;
 }
 
@@ -321,7 +336,29 @@ export async function updateTransaction(
   return transaction;
 }
 
-/** Permanently deletes a transaction after the caller has checked ownership. A transfer deletes both legs. */
+/** Atomically updates both legs of a transfer (or a lone remaining leg). */
+export async function updateTransferLegs(
+  legs: { id: string; amountMinor: number }[],
+  shared: { bookedOn: string; description: string | null; notes: string | null },
+) {
+  const now = new Date();
+  await getDb().transaction(async (tx) => {
+    for (const leg of legs) {
+      await tx
+        .update(transactions)
+        .set({
+          amountMinor: leg.amountMinor,
+          bookedOn: shared.bookedOn,
+          description: shared.description,
+          notes: shared.notes,
+          updatedAt: now,
+        })
+        .where(eq(transactions.id, leg.id));
+    }
+  });
+}
+
+/** Permanently deletes a transaction after checking access. A transfer deletes both legs. */
 export async function deleteTransaction({ id, transferGroupId }: Pick<TransactionRow, "id" | "transferGroupId">) {
   await getDb()
     .delete(transactions)
@@ -338,7 +375,7 @@ export async function importTransactionsBatch(
     const [account] = await tx
       .select()
       .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId)))
+      .where(and(eq(accounts.id, accountId), accessibleAccountCondition(userId)))
       .limit(1)
       .for("update");
     if (!account) return { status: 404, error: "Account not found" };
@@ -355,7 +392,7 @@ export async function importTransactionsBatch(
         : await tx
             .select({ id: categories.id, name: categories.name, types: categories.types })
             .from(categories)
-            .where(and(eq(categories.userId, userId), inArray(categories.name, categoryNames)))
+            .where(inArray(categories.name, categoryNames))
             .for("share");
     const categoriesByName = new Map(matchingCategories.map((category) => [category.name, category]));
     const entries: NewTransaction[] = [];

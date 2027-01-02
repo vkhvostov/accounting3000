@@ -6,6 +6,7 @@ import {
   date,
   index,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -56,6 +57,30 @@ export const currencies = pgTable("currency", {
   minorUnit: smallint("minor_unit").notNull().default(2),
 });
 
+/** Singleton household settings row (`id = 1`). */
+export const appSettings = pgTable(
+  "app_setting",
+  {
+    id: smallint("id").primaryKey().default(1),
+    baseCurrencyCode: text("base_currency_code").notNull().default("EUR"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [check("app_setting_singleton", sql`${table.id} = 1`)],
+);
+
+/** Latest cached exchange rates: `rate` units of `quoteCode` equal 1 unit of `baseCode`. */
+export const exchangeRates = pgTable(
+  "exchange_rate",
+  {
+    baseCode: text("base_code").notNull(),
+    quoteCode: text("quote_code").notNull(),
+    rateDate: date("rate_date").notNull(),
+    rate: text("rate").notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.baseCode, table.quoteCode] })],
+);
+
 export const accounts = pgTable(
   "account",
   {
@@ -69,6 +94,8 @@ export const accounts = pgTable(
     openingBalanceMinor: bigint("opening_balance_minor", { mode: "number" }).notNull().default(0),
     institution: text("institution"),
     accountRef: text("account_ref"),
+    isShared: boolean("is_shared").notNull().default(true),
+    includeInBalance: boolean("include_in_balance").notNull().default(true),
     isArchived: boolean("is_archived").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -95,7 +122,7 @@ export const categories = pgTable(
   },
   (table) => [
     index("category_user_id_idx").on(table.userId),
-    uniqueIndex("category_user_name_unique").on(table.userId, table.name),
+    uniqueIndex("category_name_unique").on(sql`lower(${table.name})`),
   ],
 );
 

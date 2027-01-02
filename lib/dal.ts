@@ -2,8 +2,8 @@
  * Server-side data access layer.
  *
  * Reads directly from PostgreSQL via Drizzle ORM inside Server Components and
- * Server Actions, with no HTTP hop. Wrapped in React `cache()` so layouts and
- * pages share lookups within a single request.
+ * Server Actions. Wrapped in React `cache()` so layouts and pages share lookups
+ * within a single request.
  */
 import "server-only";
 
@@ -12,15 +12,22 @@ import { cache } from "react";
 
 import { AppError } from "@/lib/action-errors";
 import { getSessionUser, readSessionToken } from "@/lib/server/auth";
-import { findOwnedAccount, listAccounts, sumTransactions } from "@/lib/server/db/accounts";
-import { findOwnedCategory, listCategories } from "@/lib/server/db/categories";
+import {
+  findAccessibleAccount,
+  listAccounts,
+  sumTransactions,
+  type AccountWithOwnerRow,
+} from "@/lib/server/db/accounts";
+import { findCategoryById, listCategories } from "@/lib/server/db/categories";
 import { listCurrencies } from "@/lib/server/db/currencies";
-import type { AccountRow, CategoryRow, TransactionRow } from "@/lib/server/db/schema";
+import type { CategoryRow, TransactionRow } from "@/lib/server/db/schema";
 import {
   listTransactions,
   summarizeTransactionsByCategory,
   transactionTimeSeries,
 } from "@/lib/server/db/transactions";
+import { countUsers } from "@/lib/server/db/users";
+import { getBaseCurrencyCode, getExchangeRates } from "@/lib/server/exchange-rates";
 import {
   isUuid,
   toSafeMoneyNumber,
@@ -33,6 +40,7 @@ import type {
   Category,
   CategoryTotalRow,
   Currency,
+  ExchangeRateSnapshot,
   TimeSeriesRow,
   Transaction,
   TransactionPage,
@@ -41,15 +49,19 @@ import type {
 } from "@/lib/types";
 import type { AccountType, CategoryType, TransactionType } from "@/lib/validation";
 
-function serializeAccount(row: AccountRow): Account {
+function serializeAccount(row: AccountWithOwnerRow): Account {
   return {
     id: row.id,
+    userId: row.userId,
+    ownerName: row.ownerName,
     name: row.name,
     type: row.type as AccountType,
     currencyCode: row.currencyCode,
     openingBalanceMinor: row.openingBalanceMinor,
     institution: row.institution,
     accountRef: row.accountRef,
+    isShared: row.isShared,
+    includeInBalance: row.includeInBalance,
     isArchived: row.isArchived,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -68,13 +80,18 @@ function serializeCategory(row: CategoryRow): Category {
 }
 
 function serializeTransaction(
-  row: TransactionRow & { transferAccountId?: string | null; transferAmountMinor?: number | null },
+  row: TransactionRow & {
+    createdByName?: string;
+    transferAccountId?: string | null;
+    transferAmountMinor?: number | null;
+  },
 ): Transaction {
   return {
     id: row.id,
     accountId: row.accountId,
     categoryId: row.categoryId,
     createdById: row.createdById,
+    ...(row.createdByName === undefined ? {} : { createdByName: row.createdByName }),
     type: row.type as TransactionType,
     transferGroupId: row.transferGroupId,
     ...(row.transferAccountId !== undefined ? { transferAccountId: row.transferAccountId } : {}),
@@ -110,54 +127,72 @@ export async function requireUser(): Promise<User> {
   return user;
 }
 
+/** Number of household users on this instance (used to show owner/author badges when > 1). */
+export const getHouseholdMemberCount = cache(async (): Promise<number> => {
+  await requireUser();
+  return countUsers();
+});
+
+/** Household base currency code (e.g. EUR). */
+export const getHouseholdBaseCurrency = cache(async (): Promise<string> => {
+  await requireUser();
+  return getBaseCurrencyCode();
+});
+
+/** Cached daily FX rates relative to the household base currency. */
+export const getHouseholdExchangeRates = cache(async (): Promise<ExchangeRateSnapshot> => {
+  const baseCurrency = await getHouseholdBaseCurrency();
+  return getExchangeRates(baseCurrency);
+});
+
 /** Returns the currency catalogue ordered by code. */
 export const getCurrencies = cache(async (): Promise<Currency[]> => {
   await requireUser();
   return listCurrencies();
 });
 
-/** Returns the authenticated user's active (non-archived) accounts. */
+/** Returns all active (non-archived) accounts visible to the user (owned + shared). */
 export const getAccounts = cache(async (): Promise<Account[]> => {
   const user = await requireUser();
   const rows = await listAccounts(user.id, false);
   return rows.map(serializeAccount);
 });
 
-/** Returns only the authenticated user's archived accounts. */
+/** Returns archived accounts visible to the user (owned + shared). */
 export const getArchivedAccounts = cache(async (): Promise<Account[]> => {
   const user = await requireUser();
   const rows = await listAccounts(user.id, true);
   return rows.map(serializeAccount);
 });
 
-/** Returns the authenticated user's categories. */
+/** Returns the shared household categories. */
 export const getCategories = cache(async (): Promise<Category[]> => {
-  const user = await requireUser();
-  const rows = await listCategories(user.id);
+  await requireUser();
+  const rows = await listCategories();
   return rows.map(serializeCategory);
 });
 
-/** Returns one of the user's accounts (archived included), or throws 400/404. */
+/** Returns one accessible account (archived included), or throws 400/404. */
 export const getAccount = cache(async (accountId: string): Promise<Account> => {
   const user = await requireUser();
   if (!isUuid(accountId)) throw new AppError(400, "accountId must be a valid UUID");
-  const account = await findOwnedAccount(accountId, user.id);
+  const account = await findAccessibleAccount(accountId, user.id);
   if (!account) throw new AppError(404, "Account not found");
   return serializeAccount(account);
 });
 
-/** Calculates the current balance of an owned account, including archived accounts. */
+/** Calculates the current balance of an accessible account, including archived accounts. */
 export async function getAccountBalance(accountId: string): Promise<AccountBalance> {
   const user = await requireUser();
   if (!isUuid(accountId)) throw new AppError(400, "accountId must be a valid UUID");
-  const account = await findOwnedAccount(accountId, user.id);
+  const account = await findAccessibleAccount(accountId, user.id);
   if (!account) throw new AppError(404, "Account not found");
   const transactionSum = await sumTransactions(account.id);
   const balanceMinor = toSafeMoneyNumber(BigInt(account.openingBalanceMinor) + transactionSum);
   return { balanceMinor, currencyCode: account.currencyCode };
 }
 
-/** Lists one filtered, sorted page of transactions for one account or all user accounts. */
+/** Lists one filtered, sorted page of transactions for one account or all accessible accounts. */
 export async function getTransactionPage(options: {
   accountId?: string;
   limit: number;
@@ -176,7 +211,7 @@ export async function getTransactionPage(options: {
   const { accountId, ...rest } = options;
   if (accountId !== undefined) {
     if (!isUuid(accountId)) throw new AppError(400, "accountId must be a valid UUID");
-    const account = await findOwnedAccount(accountId, user.id);
+    const account = await findAccessibleAccount(accountId, user.id);
     if (!account) throw new AppError(404, "Account not found");
   }
   const page = await listTransactions(accountId === undefined ? { userId: user.id } : { accountId }, rest);
@@ -188,7 +223,7 @@ export async function getTransactionPage(options: {
   };
 }
 
-/** Returns signed totals by category and type for a date range and optional account. */
+/** Returns signed totals by category, type, and currency for a date range and optional account. */
 export async function getTransactionSummary(filters: {
   accountId?: string;
   from: string;
@@ -197,7 +232,7 @@ export async function getTransactionSummary(filters: {
   const user = await requireUser();
   if (filters.accountId !== undefined) {
     if (!isUuid(filters.accountId)) throw new AppError(400, "accountId must be a valid UUID");
-    const account = await findOwnedAccount(filters.accountId, user.id);
+    const account = await findAccessibleAccount(filters.accountId, user.id);
     if (!account) throw new AppError(404, "Account not found");
   }
   const rows = await summarizeTransactionsByCategory(user.id, filters, true);
@@ -206,6 +241,7 @@ export async function getTransactionSummary(filters: {
     type: row.type as TransactionType,
     totalMinor: row.totalMinor,
     count: row.count,
+    currencyCode: row.currencyCode,
   }));
 }
 
@@ -215,14 +251,14 @@ export async function getAnalyticsTimeSeries(
   granularity: Granularity,
 ): Promise<TimeSeriesRow[]> {
   const user = await requireUser();
-  await verifyOwnedAnalyticsResources(user.id, filters);
+  await verifyAccessibleAnalyticsResources(user.id, filters);
   return transactionTimeSeries(user.id, filters, granularity);
 }
 
 /** Returns category totals per currency (excluding transfers) for analytics charts. */
 export async function getAnalyticsCategories(filters: AnalyticsFilters): Promise<CategoryTotalRow[]> {
   const user = await requireUser();
-  await verifyOwnedAnalyticsResources(user.id, filters);
+  await verifyAccessibleAnalyticsResources(user.id, filters);
   const rows = await summarizeTransactionsByCategory(user.id, filters, false);
   return rows.map((row) => ({
     categoryId: row.categoryId,
@@ -233,14 +269,14 @@ export async function getAnalyticsCategories(filters: AnalyticsFilters): Promise
   }));
 }
 
-async function verifyOwnedAnalyticsResources(userId: string, filters: AnalyticsFilters): Promise<void> {
+async function verifyAccessibleAnalyticsResources(userId: string, filters: AnalyticsFilters): Promise<void> {
   if (filters.accountId !== undefined) {
     if (!isUuid(filters.accountId)) throw new AppError(400, "accountId must be a valid UUID");
-    if (!(await findOwnedAccount(filters.accountId, userId))) throw new AppError(404, "Account not found");
+    if (!(await findAccessibleAccount(filters.accountId, userId))) throw new AppError(404, "Account not found");
   }
   if (filters.categoryId !== undefined) {
     if (!isUuid(filters.categoryId)) throw new AppError(400, "categoryId must be a valid UUID");
-    if (!(await findOwnedCategory(filters.categoryId, userId))) throw new AppError(404, "Category not found");
+    if (!(await findCategoryById(filters.categoryId))) throw new AppError(404, "Category not found");
   }
 }
 

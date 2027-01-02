@@ -1,15 +1,29 @@
-import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, TrendingDown, TrendingUp, type LucideIcon } from "lucide-react";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUpRight,
+  Banknote,
+  CreditCard,
+  HandCoins,
+  Home,
+  PiggyBank,
+  TrendingDown,
+  TrendingUp,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
 import type { Metadata } from "next";
 import { getFormatter, getLocale, getTimeZone, getTranslations } from "next-intl/server";
-import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { Avatar } from "@/components/app-shell/app-shell";
 import { CategoryIcon, categoryTileStyle } from "@/components/categories/category-icon";
 import { AccountSwitcher } from "@/components/transactions/account-switcher";
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeToneClassName, type BadgeTone } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { convertMinorToBase, sumConvertedMinor } from "@/lib/currency-math";
 import {
   getAccount,
   getAccountBalance,
@@ -17,19 +31,22 @@ import {
   getCategories,
   getCurrencies,
   getCurrentUser,
+  getHouseholdExchangeRates,
+  getHouseholdMemberCount,
   getTransactionPage,
   getTransactionSummary,
   notFoundOnMissingResource,
 } from "@/lib/dal";
 import { currentMonth, monthRange, netChange, summarizeMonth } from "@/lib/dashboard";
 import { formatAmount, transactionLabel } from "@/lib/format";
-import { LAST_ACCOUNT_COOKIE } from "@/lib/last-account";
-import type { Category, Transaction } from "@/lib/types";
+import type { Account, Category, Transaction, TransactionSummaryRow } from "@/lib/types";
+import type { AccountType } from "@/lib/validation";
 
-const LATEST_TRANSACTIONS_LIMIT = 5;
+const LATEST_TRANSACTIONS_LIMIT = 8;
 
 const NET_HEADING_ID = "net-balance-heading";
 const INCOME_EXPENSE_HEADING_ID = "income-expense-heading";
+const ACCOUNTS_HEADING_ID = "dashboard-accounts-heading";
 const SPENDING_HEADING_ID = "spending-heading";
 const LATEST_HEADING_ID = "latest-transactions-heading";
 
@@ -40,9 +57,63 @@ const barFillClassName = "h-full rounded-md forced-colors:bg-[CanvasText] forced
 const tileColorClassName = (category: Category | undefined) =>
   category ? "ring-1 ring-foreground/15 ring-inset" : "bg-muted text-muted-foreground";
 
+const ACCOUNT_TYPE_STYLE: Record<AccountType, { icon: LucideIcon; tone: BadgeTone }> = {
+  checking: { icon: Wallet, tone: "info" },
+  savings: { icon: PiggyBank, tone: "success" },
+  cash: { icon: Banknote, tone: "neutral" },
+  credit_card: { icon: CreditCard, tone: "warning" },
+  investment: { icon: TrendingUp, tone: "success" },
+  mortgage: { icon: Home, tone: "danger" },
+  debt: { icon: HandCoins, tone: "danger" },
+};
+
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("nav");
   return { title: t("overview") };
+}
+
+/** Converts multi-currency summary rows into a single target currency and merges identical (category, type) rows. */
+function convertSummaryRows(
+  rows: TransactionSummaryRow[],
+  targetCurrency: string,
+  minorUnits: Map<string, number>,
+  rates: Record<string, number>,
+): { rows: TransactionSummaryRow[]; missingCurrencies: string[] } {
+  const targetMinorUnit = minorUnits.get(targetCurrency) ?? 2;
+  const merged = new Map<string, TransactionSummaryRow>();
+  const missing = new Set<string>();
+
+  for (const row of rows) {
+    const sourceCurrency = row.currencyCode ?? targetCurrency;
+    const converted = convertMinorToBase(
+      row.totalMinor,
+      sourceCurrency,
+      minorUnits.get(sourceCurrency) ?? 2,
+      targetCurrency,
+      targetMinorUnit,
+      rates,
+    );
+    if (converted === null) {
+      missing.add(sourceCurrency);
+      continue;
+    }
+    const key = `${row.type}:${row.categoryId ?? "null"}`;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.totalMinor += converted;
+      existing.count += row.count;
+    } else {
+      merged.set(key, {
+        categoryId: row.categoryId,
+        type: row.type,
+        totalMinor: converted,
+        count: row.count,
+        currencyCode: targetCurrency,
+      });
+    }
+  }
+
+  return { rows: [...merged.values()], missingCurrencies: [...missing] };
 }
 
 export default async function DashboardPage({
@@ -51,10 +122,9 @@ export default async function DashboardPage({
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { accountId } = await searchParams;
-  // An empty id would request GET /accounts/ (the list), so it counts as none.
   const requestedAccountId = typeof accountId === "string" && accountId !== "" ? accountId : undefined;
 
-  const [t, format, locale, timeZone, user, accounts, categoryList, currencies, cookieStore, requestedAccount] =
+  const [t, format, locale, timeZone, user, accounts, categoryList, currencies, fx, memberCount, requestedAccount] =
     await Promise.all([
       getTranslations(),
       getFormatter(),
@@ -64,13 +134,12 @@ export default async function DashboardPage({
       getAccounts(),
       getCategories(),
       getCurrencies(),
-      cookies(),
+      getHouseholdExchangeRates(),
+      getHouseholdMemberCount(),
       requestedAccountId === undefined ? undefined : getAccount(requestedAccountId),
     ]).catch(notFoundOnMissingResource);
 
-  const lastAccountId = cookieStore.get(LAST_ACCOUNT_COOKIE)?.value;
-  const account = requestedAccount ?? accounts.find((other) => other.id === lastAccountId) ?? accounts[0];
-
+  const selectedAccount = requestedAccount;
   const { year, month } = currentMonth(timeZone);
 
   const monthLabel = format.dateTime(new Date(Date.UTC(year, month - 1, 1)), {
@@ -79,6 +148,11 @@ export default async function DashboardPage({
     timeZone: "UTC",
     calendar: "gregory",
   });
+
+  const switcherAccounts =
+    selectedAccount && !accounts.some((other) => other.id === selectedAccount.id)
+      ? [selectedAccount, ...accounts]
+      : accounts;
 
   const header = (
     <div className="mb-[18px] flex flex-col gap-4 sm:mb-6 sm:flex-row sm:items-start">
@@ -100,17 +174,17 @@ export default async function DashboardPage({
           </div>
         )}
       </div>
-      {account && (
+      {switcherAccounts.length > 0 && (
         <AccountSwitcher
-          accounts={accounts.some((other) => other.id === account.id) ? accounts : [account, ...accounts]}
-          currentAccountId={account.id}
+          accounts={switcherAccounts}
+          currentAccountId={selectedAccount?.id}
           page="dashboard"
         />
       )}
     </div>
   );
 
-  if (!account) {
+  if (accounts.length === 0 && !selectedAccount) {
     return (
       <div className="mx-auto w-full max-w-6xl pt-2">
         {header}
@@ -121,29 +195,96 @@ export default async function DashboardPage({
     );
   }
 
-  const summary = (range: { from: string; to: string }) => getTransactionSummary({ accountId: account.id, ...range });
+  const summary = (range: { from: string; to: string }) =>
+    getTransactionSummary({
+      ...(selectedAccount ? { accountId: selectedAccount.id } : {}),
+      ...range,
+    });
 
-  const [thisMonthRows, lastMonthRows, latest, balanceMinor] = await Promise.all([
+  const balanceTargetAccounts = selectedAccount ? [selectedAccount] : accounts;
+  const [thisMonthRaw, lastMonthRaw, latest, accountBalances] = await Promise.all([
     summary(monthRange(year, month)),
     summary(monthRange(year, month - 1)).catch(() => null),
-    getTransactionPage({ accountId: account.id, limit: LATEST_TRANSACTIONS_LIMIT, offset: 0 }),
-    getAccountBalance(account.id).then(
-      (balance) => balance.balanceMinor,
-      () => null,
+    getTransactionPage({
+      ...(selectedAccount ? { accountId: selectedAccount.id } : {}),
+      limit: LATEST_TRANSACTIONS_LIMIT,
+      offset: 0,
+    }),
+    Promise.all(
+      balanceTargetAccounts.map((acc) =>
+        getAccountBalance(acc.id).then(
+          (balance) => ({ account: acc, balanceMinor: balance.balanceMinor }),
+          () => ({ account: acc, balanceMinor: null as number | null }),
+        ),
+      ),
     ),
   ]);
 
   const categories = new Map(categoryList.map((category) => [category.id, category]));
-  const minorUnit = currencies.find((currency) => currency.code === account.currencyCode)?.minorUnit ?? 2;
+  const minorUnits = new Map(currencies.map((currency) => [currency.code, currency.minorUnit]));
+  const accountsById = new Map<string, Account>(switcherAccounts.map((acc) => [acc.id, acc]));
+
+  const displayCurrency = selectedAccount ? selectedAccount.currencyCode : fx.baseCurrencyCode;
+  const displayMinorUnit = minorUnits.get(displayCurrency) ?? 2;
+  const moneyFor = (amountMinor: number, currencyCode: string, signDisplay?: "exceptZero") =>
+    formatAmount(amountMinor, currencyCode, minorUnits.get(currencyCode) ?? 2, locale, signDisplay);
   const money = (amountMinor: number, signDisplay?: "exceptZero") =>
-    formatAmount(amountMinor, account.currencyCode, minorUnit, locale, signDisplay);
+    formatAmount(amountMinor, displayCurrency, displayMinorUnit, locale, signDisplay);
   const percent = (ratio: number, signDisplay?: "exceptZero") =>
     format.number(ratio, { style: "percent", maximumFractionDigits: 0, signDisplay });
+
+  // Convert multi-currency summaries into displayCurrency when showing all accounts.
+  const thisMonthRows = selectedAccount
+    ? thisMonthRaw
+    : convertSummaryRows(thisMonthRaw, displayCurrency, minorUnits, fx.rates).rows;
+  const lastMonthRows =
+    lastMonthRaw === null
+      ? null
+      : selectedAccount
+        ? lastMonthRaw
+        : convertSummaryRows(lastMonthRaw, displayCurrency, minorUnits, fx.rates).rows;
 
   const { incomeMinor, expenseMinor, netMinor, spending } = summarizeMonth(thisMonthRows);
   const exactChange = lastMonthRows === null ? null : netChange(netMinor, summarizeMonth(lastMonthRows).netMinor);
   const change = exactChange === null ? null : Math.round(exactChange * 100) / 100;
   const incomeExpenseScale = Math.max(incomeMinor, expenseMinor);
+
+  // Calculate total Net Worth in base currency (all-accounts mode) or single account balance.
+  const includedBalances = selectedAccount
+    ? accountBalances
+    : accountBalances.filter(({ account }) => account.includeInBalance);
+  const currencySubtotals = new Map<string, bigint>();
+  for (const { account, balanceMinor } of includedBalances) {
+    if (balanceMinor === null) continue;
+    currencySubtotals.set(
+      account.currencyCode,
+      (currencySubtotals.get(account.currencyCode) ?? BigInt(0)) + BigInt(balanceMinor),
+    );
+  }
+
+  let heroBalanceMinor: number | null = null;
+  if (selectedAccount) {
+    heroBalanceMinor = accountBalances[0]?.balanceMinor ?? null;
+  } else if (includedBalances.length > 0) {
+    const converted = includedBalances.map(({ account, balanceMinor }) =>
+      balanceMinor === null
+        ? null
+        : convertMinorToBase(
+            balanceMinor,
+            account.currencyCode,
+            minorUnits.get(account.currencyCode) ?? 2,
+            fx.baseCurrencyCode,
+            displayMinorUnit,
+            fx.rates,
+          ),
+    );
+    if (converted.every((value): value is number => value !== null)) {
+      heroBalanceMinor = sumConvertedMinor(converted);
+    }
+  }
+
+  const showMembers = memberCount > 1;
+  const viewAllHref = selectedAccount ? `/transactions?accountId=${selectedAccount.id}` : "/transactions";
 
   return (
     <div className="mx-auto w-full max-w-6xl pt-2">
@@ -156,21 +297,29 @@ export default async function DashboardPage({
               id={NET_HEADING_ID}
               className="text-xs font-semibold tracking-[.06em] text-muted-foreground uppercase sm:text-[13px]"
             >
-              {t("dashboard.netTitle")}
+              {selectedAccount ? t("dashboard.netTitle") : t("dashboard.netWorthTitle")}
             </h2>
             <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-2 sm:mt-2.5">
-              <span
-                className={`text-[34px] leading-tight font-bold tracking-[-0.02em] tabular-nums wrap-anywhere sm:text-[40px] ${
-                  netMinor > 0 ? "text-success" : netMinor < 0 ? "text-destructive" : ""
-                }`}
-              >
-                {money(netMinor, "exceptZero")}
-              </span>
+              {selectedAccount ? (
+                <span
+                  className={`text-[34px] leading-tight font-bold tracking-[-0.02em] tabular-nums wrap-anywhere sm:text-[40px] ${
+                    netMinor > 0 ? "text-success" : netMinor < 0 ? "text-destructive" : ""
+                  }`}
+                >
+                  {money(netMinor, "exceptZero")}
+                </span>
+              ) : (
+                <span
+                  className={`text-[34px] leading-tight font-bold tracking-[-0.02em] tabular-nums wrap-anywhere sm:text-[40px] ${
+                    heroBalanceMinor !== null && heroBalanceMinor < 0 ? "text-destructive" : ""
+                  }`}
+                >
+                  {heroBalanceMinor === null ? "—" : money(heroBalanceMinor)}
+                </span>
+              )}
               {change !== null && (
                 <Badge variant="pill" tone={change > 0 ? "success" : change < 0 ? "danger" : "neutral"}>
-                  {change !== 0 && (
-                    <TrendIcon icon={change > 0 ? TrendingUp : TrendingDown} />
-                  )}
+                  {change !== 0 && <TrendIcon icon={change > 0 ? TrendingUp : TrendingDown} />}
                   {t("dashboard.vsLastMonth", { change: percent(change, "exceptZero") })}
                 </Badge>
               )}
@@ -180,11 +329,25 @@ export default async function DashboardPage({
                 ? t("dashboard.noActivity")
                 : t("dashboard.summary", { income: money(incomeMinor), expenses: money(expenseMinor) })}
             </p>
-            <p className="mt-1 text-[13px] text-muted-foreground sm:text-sm">
-              {balanceMinor === null
-                ? t("transactions.balanceUnavailable")
-                : t("dashboard.accountBalance", { balance: money(balanceMinor) })}
-            </p>
+            {selectedAccount ? (
+              <p className="mt-1 text-[13px] text-muted-foreground sm:text-sm">
+                {heroBalanceMinor === null
+                  ? t("transactions.balanceUnavailable")
+                  : t("dashboard.accountBalance", { balance: money(heroBalanceMinor) })}
+              </p>
+            ) : (
+              <p className="mt-1 text-[13px] text-muted-foreground sm:text-sm">
+                {t("dashboard.monthNet", { net: money(netMinor, "exceptZero") })}
+                {currencySubtotals.size > 1 && (
+                  <>
+                    {" · "}
+                    {[...currencySubtotals]
+                      .map(([code, minor]) => moneyFor(Number(minor), code))
+                      .join(" · ")}
+                  </>
+                )}
+              </p>
+            )}
           </Card>
 
           <Card as="section" aria-labelledby={INCOME_EXPENSE_HEADING_ID} className="p-[18px] sm:p-6">
@@ -210,6 +373,57 @@ export default async function DashboardPage({
               />
             </dl>
           </Card>
+
+          {!selectedAccount && accountBalances.length > 0 && (
+            <Card as="section" aria-labelledby={ACCOUNTS_HEADING_ID} className="p-[18px] sm:p-6">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 id={ACCOUNTS_HEADING_ID} className={cardTitleClassName}>
+                  {t("nav.accounts")}
+                </h2>
+                <Link
+                  href="/accounts"
+                  className="focus-ring flex items-center gap-1 rounded-sm text-[13px] font-semibold text-primary hover:underline dark:text-accent-foreground"
+                >
+                  {t("dashboard.manageAccounts")}
+                  <ArrowRight size={14} aria-hidden />
+                </Link>
+              </div>
+              <ul className="divide-y divide-border">
+                {accountBalances.map(({ account, balanceMinor }) => {
+                  const { icon: Icon, tone } = ACCOUNT_TYPE_STYLE[account.type] ?? ACCOUNT_TYPE_STYLE.checking;
+                  return (
+                    <li key={account.id}>
+                      <Link
+                        href={`/transactions?accountId=${account.id}`}
+                        className="flex items-center gap-3 py-2.5 transition-colors hover:opacity-85 focus-ring"
+                      >
+                        <span
+                          className={`flex size-8 shrink-0 items-center justify-center rounded-[8px] ${badgeToneClassName[tone]}`}
+                        >
+                          <Icon size={15} aria-hidden />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-semibold">{account.name}</div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {[t(`accounts.types.${account.type}`), showMembers ? account.ownerName : null]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 text-[13px] font-semibold tabular-nums ${
+                            balanceMinor !== null && balanceMinor < 0 ? "text-destructive" : ""
+                          }`}
+                        >
+                          {balanceMinor === null ? "—" : moneyFor(balanceMinor, account.currencyCode)}
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          )}
         </div>
 
         <Card as="section" aria-labelledby={SPENDING_HEADING_ID} className="p-[18px] sm:p-6">
@@ -260,12 +474,12 @@ export default async function DashboardPage({
           </h2>
           {latest.total > 0 && (
             <Link
-              href={`/transactions?accountId=${account.id}`}
+              href={viewAllHref}
               aria-describedby={LATEST_HEADING_ID}
               className="focus-ring flex items-center gap-1 rounded-sm text-[13px] font-semibold text-primary hover:underline dark:text-accent-foreground"
             >
               {t("dashboard.viewAll")}
-              <ArrowRight size={14} aria-hidden className="rtl:-scale-x-100" />
+              <ArrowRight size={14} aria-hidden />
             </Link>
           )}
         </div>
@@ -274,7 +488,9 @@ export default async function DashboardPage({
           <EmptyState className="py-6">{t("transactions.empty")}</EmptyState>
         ) : (
           <table className="w-full text-[13px] sm:text-sm">
-            <caption className="sr-only">{t("dashboard.latestCaption", { account: account.name })}</caption>
+            <caption className="sr-only">
+              {t("dashboard.latestCaption", { account: selectedAccount?.name ?? t("transactions.allAccounts") })}
+            </caption>
             <thead className="max-sm:sr-only">
               <tr className="border-b border-border text-[11px] font-semibold tracking-[.05em] text-muted-foreground uppercase">
                 <th scope="col" className="py-3 pe-3 text-start">
@@ -292,23 +508,29 @@ export default async function DashboardPage({
               </tr>
             </thead>
             <tbody>
-              {latest.items.map((tx) => (
-                <LatestTransactionRow
-                  key={tx.id}
-                  transaction={tx}
-                  typeLabel={t(`transactions.form.types.${tx.type}`)}
-                  category={tx.categoryId === null ? undefined : categories.get(tx.categoryId)}
-                  noCategoryLabel={
-                    tx.type === "transfer" ? t("transactions.form.types.transfer") : t("transactions.uncategorised")
-                  }
-                  date={format.dateTime(new Date(tx.bookedOn), {
-                    dateStyle: "medium",
-                    timeZone: "UTC",
-                    calendar: "gregory",
-                  })}
-                  amount={money(tx.amountMinor, "exceptZero")}
-                />
-              ))}
+              {latest.items.map((tx) => {
+                const txAccount = accountsById.get(tx.accountId);
+                const txCurrency = txAccount?.currencyCode ?? displayCurrency;
+                return (
+                  <LatestTransactionRow
+                    key={tx.id}
+                    transaction={tx}
+                    accountName={!selectedAccount ? txAccount?.name : undefined}
+                    authorName={showMembers ? tx.createdByName : undefined}
+                    typeLabel={t(`transactions.form.types.${tx.type}`)}
+                    category={tx.categoryId === null ? undefined : categories.get(tx.categoryId)}
+                    noCategoryLabel={
+                      tx.type === "transfer" ? t("transactions.form.types.transfer") : t("transactions.uncategorised")
+                    }
+                    date={format.dateTime(new Date(tx.bookedOn), {
+                      dateStyle: "medium",
+                      timeZone: "UTC",
+                      calendar: "gregory",
+                    })}
+                    amount={moneyFor(tx.amountMinor, txCurrency, "exceptZero")}
+                  />
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -318,7 +540,7 @@ export default async function DashboardPage({
 }
 
 function TrendIcon({ icon: Icon }: { icon: LucideIcon }) {
-  return <Icon size={14} aria-hidden className="rtl:-scale-x-100" />;
+  return <Icon size={14} aria-hidden />;
 }
 
 function IncomeExpenseFigure({
@@ -339,10 +561,12 @@ function IncomeExpenseFigure({
   return (
     <div className="min-w-0">
       <dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-[13px]">
-        <Icon size={15} aria-hidden className={`shrink-0 rtl:-scale-x-100 ${textClassName}`} />
+        <Icon size={15} aria-hidden className={`shrink-0 ${textClassName}`} />
         {label}
       </dt>
-      <dd className={`mt-1 mb-1.5 text-xl font-bold tabular-nums wrap-anywhere sm:mt-1.5 sm:mb-2 sm:text-2xl ${textClassName}`}>
+      <dd
+        className={`mt-1 mb-1.5 text-xl font-bold tabular-nums wrap-anywhere sm:mt-1.5 sm:mb-2 sm:text-2xl ${textClassName}`}
+      >
         {value}
       </dd>
       <dd aria-hidden className={barTrackClassName}>
@@ -354,6 +578,8 @@ function IncomeExpenseFigure({
 
 function LatestTransactionRow({
   transaction: tx,
+  accountName,
+  authorName,
   category,
   noCategoryLabel,
   typeLabel,
@@ -361,6 +587,8 @@ function LatestTransactionRow({
   amount,
 }: {
   transaction: Transaction;
+  accountName?: string;
+  authorName?: string;
   category: Category | undefined;
   noCategoryLabel: string;
   typeLabel: string;
@@ -368,6 +596,7 @@ function LatestTransactionRow({
   amount: string;
 }) {
   const categoryLabel = category ? <bdi>{category.name}</bdi> : noCategoryLabel;
+  const metaParts = [accountName, authorName].filter(Boolean);
   return (
     <tr className="border-b border-border last:border-b-0">
       <td className="py-[11px] pe-3 sm:py-3.5">
@@ -387,10 +616,19 @@ function LatestTransactionRow({
             <div className="font-semibold break-words sm:font-medium">
               <bdi>{transactionLabel(tx, category?.name, typeLabel)}</bdi>
             </div>
+            {metaParts.length > 0 && (
+              <div className="mt-0.5 hidden text-xs text-muted-foreground sm:block">{metaParts.join(" · ")}</div>
+            )}
             <div className="mt-0.5 text-xs text-muted-foreground sm:hidden">
               {categoryLabel}
               <span aria-hidden> · </span>
               <time dateTime={tx.bookedOn}>{date}</time>
+              {metaParts.length > 0 && (
+                <>
+                  <span aria-hidden> · </span>
+                  {metaParts.join(" · ")}
+                </>
+              )}
             </div>
           </div>
         </div>

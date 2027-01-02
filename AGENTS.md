@@ -67,11 +67,13 @@ make up | down | rebuild | logs | backup | restore | clean
 
 ## Domain rules
 
-- Money is integer minor units (`amountMinor`, `openingBalanceMinor`), validated with `Number.isSafeInteger`. Convert monetary SQL aggregates with `toSafeMoneyNumber` (`lib/server/validation.ts`), never plain `Number`. Balance addition stays in `BigInt` until the final checked conversion.
+- **Shared family ledger:** categories are shared household-wide (case-insensitively unique by name). Accounts have an owner (`userId`), `isShared` (default `true`; visible/editable by all household members, private to owner when `false`), and `includeInBalance` (default `true`). Only the account owner may toggle `isShared` or permanently delete an account.
+- **Account types:** `checking`, `savings`, `cash`, `credit_card`, `investment`, `mortgage`, `debt`. Balance reconciliation (`reconcileAccountBalance`) posts a single adjustment transaction for `target - current`.
+- **Money & FX:** Money is integer minor units (`amountMinor`, `openingBalanceMinor`), validated with `Number.isSafeInteger`. Convert monetary SQL aggregates with `toSafeMoneyNumber` (`lib/server/validation.ts`), never plain `Number`. Balance addition stays in `BigInt` until the final checked conversion. Multi-currency Net Worth and family dashboard totals convert into the household `baseCurrencyCode` (`app_setting`) using daily cached FX rates (`exchange_rate` via `lib/server/exchange-rates.ts` and `lib/currency-math.ts`).
 - Currency reference data provides `code`, `name`, `symbol`, and `minorUnit` (2 for all catalogue currencies; 17 currencies seeded via migrations).
 - A transaction has a `type` (`expense|income|transfer`) and a signed `amountMinor` matching it: expense negative, income positive, transfer either. Zero is rejected by app validation and DB `CHECK` constraints.
-- A category has `types`, a non-empty subset of `expense|income`, unique per `(user, name)`. Deleting a category sets `categoryId = null` on its transactions.
-- Transfers write two legs (`type = transfer`, shared `transferGroupId`; negative on source, positive on destination) in one statement. Both accounts must be owned, distinct, and not archived; same-currency transfers require equal amounts. Deleting either leg deletes both.
+- A category has `types`, a non-empty subset of `expense|income`, unique case-insensitively across the household. Deleting a category sets `categoryId = null` on its transactions.
+- Transfers write two legs (`type = transfer`, shared `transferGroupId`; negative on source, positive on destination) in one statement across any two accessible active accounts; same-currency transfers require equal amounts. Editing a transfer (`updateTransfer`) updates both legs atomically; deleting either leg deletes both.
 - Archived accounts are hidden from active listings, cannot receive new transactions, and require restoration before editing account details; existing transactions remain editable and deletable.
 - Free text is validated and trimmed (`TEXT_LIMITS` in `lib/server/validation.ts`, mirrored in `lib/validation.ts`); blank optional text stores `null`.
 
@@ -79,7 +81,7 @@ make up | down | rebuild | logs | backup | restore | clean
 
 - Next.js 16: check relevant guides in `node_modules/next/dist/docs/` before writing Next.js-specific features.
 - `@/*` maps to repository root. Tailwind v4 theme tokens live in `app/globals.css`.
-- Scope user-owned queries to the authenticated user's ID and return 404 (never 403) for missing or foreign resources.
+- Scope account/transaction queries via `accessibleAccountCondition(userId)` (owner or `isShared = true`) and return 404 (never 403) for missing or inaccessible resources.
 - Whenever `lib/server/db/schema.ts` changes, update the Database Schema section in `README.md` in the same change.
 
 ## Git

@@ -1,31 +1,28 @@
-import { and, eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { getDb } from "./client";
 import { categories, type NewCategory } from "./schema";
 
-export async function findOwnedCategory(categoryId: string, userId: string) {
-  const [category] = await getDb()
-    .select()
-    .from(categories)
-    .where(and(eq(categories.id, categoryId), eq(categories.userId, userId)))
-    .limit(1);
-
+/** Finds a shared household category by ID. */
+export async function findCategoryById(categoryId: string) {
+  const [category] = await getDb().select().from(categories).where(eq(categories.id, categoryId)).limit(1);
   return category;
 }
 
-export async function findCategoryByName(userId: string, name: string) {
+/** Checks for a case-insensitive duplicate category name across the household. */
+export async function findCategoryByName(name: string) {
   const [category] = await getDb()
     .select({ id: categories.id })
     .from(categories)
-    .where(and(eq(categories.userId, userId), eq(categories.name, name)))
+    .where(eq(sql`lower(${categories.name})`, name.toLowerCase()))
     .limit(1);
 
   return category;
 }
 
-/** Lists the user's categories ordered by name. */
-export async function listCategories(userId: string) {
-  return getDb().select().from(categories).where(eq(categories.userId, userId)).orderBy(categories.name);
+/** Lists all household categories ordered by name. */
+export async function listCategories() {
+  return getDb().select().from(categories).orderBy(categories.name);
 }
 
 export async function insertCategory(values: NewCategory) {
@@ -41,11 +38,11 @@ export async function updateCategory(
   return category;
 }
 
-/** Deletes a category owned by the user; linked transactions keep existing with `categoryId = null`. */
-export async function deleteOwnedCategory(categoryId: string, userId: string) {
+/** Deletes a household category; linked transactions keep existing with `categoryId = null`. */
+export async function deleteCategoryById(categoryId: string) {
   const [category] = await getDb()
     .delete(categories)
-    .where(and(eq(categories.id, categoryId), eq(categories.userId, userId)))
+    .where(eq(categories.id, categoryId))
     .returning({ id: categories.id });
 
   return category !== undefined;

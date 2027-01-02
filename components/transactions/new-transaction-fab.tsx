@@ -26,7 +26,7 @@ export async function NewTransactionFab() {
         variant="fab"
         accounts={accountOptions}
         allAccounts={accountOptions}
-        categories={categories.map(({ id, name, types }) => ({ id, name, types }))}
+        categories={categories.map(({ id, name, types, icon, color }) => ({ id, name, types, icon, color }))}
       />
     </LiveStatusProvider>
   );

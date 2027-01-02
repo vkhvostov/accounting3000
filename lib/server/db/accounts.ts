@@ -1,17 +1,32 @@
-import { and, eq, sum } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, or, sum } from "drizzle-orm";
 
 import { getDb } from "./client";
-import { accounts, transactions, type NewAccount } from "./schema";
+import { accounts, appUsers, transactions, type AccountRow, type NewAccount } from "./schema";
 
-/** Finds an owned account, including archived accounts unless explicitly excluded. */
-export async function findOwnedAccount(accountId: string, userId: string, allowArchived = true) {
+export type AccountWithOwnerRow = AccountRow & { ownerName: string };
+
+/** Accounts visible to a household member: their own accounts plus any shared family accounts. */
+export function accessibleAccountCondition(userId: string) {
+  return or(eq(accounts.userId, userId), eq(accounts.isShared, true));
+}
+
+/** Finds an accessible account (owned or shared), including archived accounts unless excluded. */
+export async function findAccessibleAccount(
+  accountId: string,
+  userId: string,
+  allowArchived = true,
+): Promise<AccountWithOwnerRow | undefined> {
   const [account] = await getDb()
-    .select()
+    .select({
+      ...getTableColumns(accounts),
+      ownerName: appUsers.displayName,
+    })
     .from(accounts)
+    .innerJoin(appUsers, eq(accounts.userId, appUsers.id))
     .where(
       and(
         eq(accounts.id, accountId),
-        eq(accounts.userId, userId),
+        accessibleAccountCondition(userId),
         allowArchived ? undefined : eq(accounts.isArchived, false),
       ),
     )
@@ -20,12 +35,17 @@ export async function findOwnedAccount(accountId: string, userId: string, allowA
   return account;
 }
 
-/** Lists the user's active accounts, or only the archived ones. */
-export async function listAccounts(userId: string, isArchived: boolean) {
+/** Lists all active or archived accounts visible to the user (owned + shared). */
+export async function listAccounts(userId: string, isArchived: boolean): Promise<AccountWithOwnerRow[]> {
   return getDb()
-    .select()
+    .select({
+      ...getTableColumns(accounts),
+      ownerName: appUsers.displayName,
+    })
     .from(accounts)
-    .where(and(eq(accounts.userId, userId), eq(accounts.isArchived, isArchived)));
+    .innerJoin(appUsers, eq(accounts.userId, appUsers.id))
+    .where(and(accessibleAccountCondition(userId), eq(accounts.isArchived, isArchived)))
+    .orderBy(asc(accounts.createdAt), asc(accounts.name));
 }
 
 export async function insertAccount(values: NewAccount) {
@@ -56,7 +76,7 @@ export async function updateAccount(
   return account;
 }
 
-/** Permanently deletes an owned account and cascades to its transactions. */
+/** Permanently deletes an owned account and cascades to its transactions. Only the owner may delete. */
 export async function deleteOwnedAccount(accountId: string, userId: string) {
   const [account] = await getDb()
     .delete(accounts)

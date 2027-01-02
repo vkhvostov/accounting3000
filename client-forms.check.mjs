@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 
 import ts from "typescript";
 
+import * as amountExpression from "./lib/amount-expression.ts";
 import * as validators from "./lib/validation.ts";
 
 const require = createRequire(import.meta.url);
@@ -30,6 +31,7 @@ const mocks = {
   },
   "next-intl": { useTranslations: () => (key) => key, useLocale: () => "en" },
   "next/navigation": { useRouter: () => ({ push: noop }) },
+  "@/lib/amount-expression": amountExpression,
   "@/lib/validation": validators,
   "@/lib/auth-context": { useAuth: () => ({ login: serverAction, register: serverAction }) },
   "@/components/ui/live-status": { useAnnounce: () => noop },

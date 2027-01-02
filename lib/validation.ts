@@ -99,7 +99,15 @@ export function validateChangePassword({
 }
 
 // Accounts. These mirror the backend's account rules (routes/account.ts).
-export const ACCOUNT_TYPES = ["checking", "savings", "cash"] as const;
+export const ACCOUNT_TYPES = [
+  "checking",
+  "savings",
+  "cash",
+  "credit_card",
+  "investment",
+  "mortgage",
+  "debt",
+] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
 export const MAX_ACCOUNT_NAME_LENGTH = 100;
 export const MAX_INSTITUTION_LENGTH = 100;
@@ -284,6 +292,8 @@ export type EditableAccountFields = {
   type: AccountType;
   institution: string | null;
   accountRef: string | null;
+  isShared?: boolean;
+  includeInBalance?: boolean;
 };
 
 /** The transaction fields the edit form can change (type and account stay fixed). */
@@ -296,18 +306,17 @@ export type EditableTransactionFields = {
 };
 
 /**
- * Returns only the fields that differ from `original`: the body for a PATCH
- * (`/accounts/:id`, `/transactions/:id`). An empty optional text and `null`
- * both mean "not set", so switching between them is not a change.
+ * Returns only the fields that differ from `original`.
+ * An empty optional text and `null` both mean "not set", so switching between them is not a change.
  */
-export function changedFields<Fields extends Record<string, string | number | null>>(
+export function changedFields<Fields extends Record<string, string | number | boolean | null | undefined>>(
   original: Fields,
   next: Fields,
 ): Partial<Fields> {
-  const notSetIsNull = (value: string | number | null) => (value === "" ? null : value);
+  const notSetIsNull = (value: string | number | boolean | null | undefined) => (value === "" ? null : value);
   return Object.fromEntries(
     (Object.keys(next) as (keyof Fields)[])
-      .filter((field) => notSetIsNull(next[field]) !== notSetIsNull(original[field]))
+      .filter((field) => next[field] !== undefined && notSetIsNull(next[field]) !== notSetIsNull(original[field]))
       .map((field) => [field, next[field]]),
   ) as Partial<Fields>;
 }

@@ -7,9 +7,9 @@ import { isCategoryIconKey } from "@/components/categories/category-icon";
 import { pgErrorCode, serverActionFailure } from "@/lib/action-errors";
 import { requireUser } from "@/lib/dal";
 import {
-  deleteOwnedCategory,
+  deleteCategoryById,
+  findCategoryById,
   findCategoryByName,
-  findOwnedCategory,
   insertCategory,
   updateCategory as updateCategoryRow,
 } from "@/lib/server/db/categories";
@@ -46,7 +46,7 @@ const CreateCategorySchema = z.object({
 
 export type CreateCategoryInput = Record<"name" | "icon" | "color", string> & { types: string[] };
 
-/** Validates input, creates the category in PostgreSQL, and refreshes the page. */
+/** Validates input, creates a shared household category in PostgreSQL, and refreshes the page. */
 export async function createCategory(data: CreateCategoryInput): Promise<ActionResponse> {
   const parsed = CreateCategorySchema.safeParse({
     name: String(data.name),
@@ -65,7 +65,7 @@ export async function createCategory(data: CreateCategoryInput): Promise<ActionR
   try {
     const user = await requireUser();
     const types = [...new Set(parsed.data.types)];
-    const existing = await findCategoryByName(user.id, parsed.data.name);
+    const existing = await findCategoryByName(parsed.data.name);
     if (existing) {
       return {
         success: false,
@@ -97,7 +97,7 @@ export async function createCategory(data: CreateCategoryInput): Promise<ActionR
   return { success: true, message: "Category created" };
 }
 
-/** Validates the edit form and persists only changed fields on an owned category. */
+/** Validates the edit form and persists only changed fields on a household category. */
 export async function updateCategory(
   categoryId: string,
   opened: EditableCategoryFields,
@@ -127,11 +127,11 @@ export async function updateCategory(
   if (Object.keys(updates).length === 0) return { success: true, message: "No changes" };
 
   try {
-    const user = await requireUser();
-    const existing = await findOwnedCategory(categoryId, user.id);
+    await requireUser();
+    const existing = await findCategoryById(categoryId);
     if (!existing) return { success: false, message: "Category not found", status: 404 };
-    if (updates.name !== undefined && updates.name !== existing.name) {
-      const duplicate = await findCategoryByName(user.id, updates.name);
+    if (updates.name !== undefined && updates.name.toLowerCase() !== existing.name.toLowerCase()) {
+      const duplicate = await findCategoryByName(updates.name);
       if (duplicate) {
         return {
           success: false,
@@ -158,7 +158,7 @@ export async function updateCategory(
   return { success: true, message: "Category updated" };
 }
 
-/** How many transactions use the category, for the delete confirmation warning. */
+/** How many accessible transactions use the category, for the delete confirmation warning. */
 export async function countCategoryTransactions(categoryId: string): Promise<number | null> {
   if (!categoryIdSchema.safeParse(categoryId).success) return null;
   try {
@@ -170,14 +170,14 @@ export async function countCategoryTransactions(categoryId: string): Promise<num
   }
 }
 
-/** Permanently deletes an owned category; linked transactions keep existing with `categoryId = null`. */
+/** Permanently deletes a household category; linked transactions keep existing with `categoryId = null`. */
 export async function deleteCategory(categoryId: string): Promise<ActionResponse> {
   if (!categoryIdSchema.safeParse(categoryId).success) {
     return { success: false, message: "Category not found", status: 404 };
   }
   try {
-    const user = await requireUser();
-    const deleted = await deleteOwnedCategory(categoryId, user.id);
+    await requireUser();
+    const deleted = await deleteCategoryById(categoryId);
     if (!deleted) return { success: false, message: "Category not found", status: 404 };
   } catch (error) {
     return serverActionFailure(error, "deleteCategory");
