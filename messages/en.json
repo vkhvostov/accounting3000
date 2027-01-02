@@ -103,6 +103,7 @@
     "accounts": "Accounts",
     "categories": "Categories",
     "transactions": "Transactions",
+    "planning": "Planning",
     "analytics": "Analytics",
     "logout": "Log out",
     "skipToContent": "Skip to content",
@@ -118,6 +119,8 @@
     "netWorthTitle": "Total net worth",
     "monthNet": "This month: {net}",
     "manageAccounts": "Manage",
+    "openPlanning": "Open planning",
+    "upcomingBills": "Upcoming bills",
     "vsLastMonth": "{change} vs last month",
     "summary": "You earned {income} and spent {expenses} this month.",
     "noActivity": "No income or expenses booked this month yet.",
@@ -131,6 +134,72 @@
     "latestCaption": "Latest transactions for {account}",
     "viewAll": "View all",
     "loading": "Loading overview…"
+  },
+  "planning": {
+    "title": "Budgets & Recurring",
+    "subtitle": "Monthly family spending limits and scheduled payments.",
+    "monthNavigation": "Select budget month",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "budgets": {
+      "title": "Monthly budgets",
+      "subtitle": "Spending for {month} converted to {currency}",
+      "empty": "No monthly budgets yet. Set a spending limit for any expense category below.",
+      "remaining": "{amount} left",
+      "overBy": "Over budget by {amount}",
+      "remove": "Remove budget for {category}",
+      "invalidLimit": "Enter a positive monthly limit.",
+      "form": {
+        "category": "Expense category",
+        "limit": "Monthly limit ({currency})",
+        "save": "Save"
+      }
+    },
+    "recurring": {
+      "title": "Recurring & planned payments",
+      "subtitle": "Rent, mortgage, savings plans, subscriptions, and salary.",
+      "addButton": "Add recurring",
+      "closeForm": "Hide form",
+      "empty": "No recurring payments yet. Add bills, subscriptions, or monthly investment transfers.",
+      "dueBadge": "Due",
+      "autoBadge": "Auto",
+      "pausedBadge": "Paused",
+      "nextDate": "Next: {date}",
+      "recordNow": "Record",
+      "skipOccurrence": "Skip this occurrence",
+      "pause": "Pause schedule",
+      "resume": "Resume schedule",
+      "delete": "Delete “{description}”",
+      "created": "Recurring payment added.",
+      "recorded": "Payment recorded and schedule advanced.",
+      "skipped": "Occurrence skipped.",
+      "invalidAmount": "Enter a valid positive amount.",
+      "transferSameCurrencyRequired": "Choose another account in the same currency for a recurring transfer.",
+      "cadences": {
+        "weekly": "Weekly",
+        "biweekly": "Every 2 weeks",
+        "monthly": "Monthly",
+        "quarterly": "Quarterly",
+        "yearly": "Yearly"
+      },
+      "form": {
+        "type": "Type",
+        "description": "Description",
+        "descriptionPlaceholder": "e.g. Apartment rent, Scalable ETF plan",
+        "amount": "Amount ({currency})",
+        "account": "Account",
+        "fromAccount": "From account",
+        "toAccount": "To account",
+        "category": "Category (optional)",
+        "noCategory": "No category",
+        "cadence": "Frequency",
+        "nextRunOn": "Next date",
+        "tags": "Tags (optional)",
+        "tagsPlaceholder": "e.g. fixed, housing",
+        "autoPost": "Automatically record on due date",
+        "submit": "Add schedule"
+      }
+    }
   },
   "analytics": {
     "title": "Analytics",
@@ -177,6 +246,26 @@
     "share": "Share"
   },
   "profile": {
+    "webhooks": {
+      "title": "Quick-Add webhook tokens (Apple Pay / Shortcuts)",
+      "subtitle": "Generate a bearer token for iOS Shortcuts (Apple Pay automation) or Android Tasker to post expenses directly over Tailscale. Auto-categorization rules run automatically.",
+      "copyOnceWarning": "Copy this token now — it won't be shown again:",
+      "copy": "Copy",
+      "copied": "Copied",
+      "empty": "No webhook tokens created yet.",
+      "defaultAccountLabel": "Default: {account}",
+      "lastUsed": "Last used {date}",
+      "revoke": "Revoke token “{name}”",
+      "shortcutGuideTitle": "How to connect Apple Pay (iOS Shortcuts) or curl",
+      "shortcutGuideBody": "In Apple Shortcuts → Automation → Transaction (Apple Pay), add a “Get Contents of URL” action with method POST to /api/webhooks/quick-add and pass Amount + Merchant:",
+      "form": {
+        "name": "Token name",
+        "namePlaceholder": "e.g. iPhone Apple Pay",
+        "defaultAccount": "Default account",
+        "firstActive": "First active account",
+        "create": "Create"
+      }
+    },
     "friends": {
       "title": "Friends",
       "description": "Send a request by email. Only accepted friends can see your approximate online status.",
@@ -545,6 +634,8 @@
       "noCategory": "No category",
       "transferNeedsTwoAccounts": "A transfer needs at least two active accounts.",
       "noCategoriesHint": "{type, select, income {No income categories yet. You can add one on the Categories page.} other {No expense categories yet. You can add one on the Categories page.}}",
+      "tags": "Tags (optional)",
+      "tagsPlaceholder": "e.g. vacation, tax",
       "notes": "Notes (optional)",
       "notesPlaceholder": "Anything worth remembering",
       "cancel": "Cancel",

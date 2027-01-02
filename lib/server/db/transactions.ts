@@ -88,6 +88,7 @@ export async function listTransactions(
     order?: "asc" | "desc";
     from?: string;
     to?: string;
+    tag?: string;
   },
 ) {
   const db = getDb();
@@ -97,6 +98,7 @@ export async function listTransactions(
     type,
     from,
     to,
+    tag,
     searchTerm,
     categoryId,
     minAmountMinor,
@@ -111,6 +113,8 @@ export async function listTransactions(
     createdAt: transactions.createdAt,
   }[sort];
   const searchPattern = searchTerm === undefined ? undefined : `%${searchTerm.replace(/[\\%_]/g, "\\$&")}%`;
+  const tagSearchPattern =
+    searchTerm === undefined ? undefined : `%${searchTerm.replace(/^#+/, "").replace(/[\\%_]/g, "\\$&")}%`;
   const absoluteAmount = sql`abs(${transactions.amountMinor})`;
   const otherLeg = alias(transactions, "other_leg");
   const otherLegJoin = and(
@@ -130,6 +134,7 @@ export async function listTransactions(
       : categoryId === "none"
         ? isNull(transactions.categoryId)
         : eq(transactions.categoryId, categoryId),
+    tag === undefined ? undefined : sql`${tag} = ANY(${transactions.tags})`,
     minAmountMinor === undefined ? undefined : gte(absoluteAmount, minAmountMinor),
     maxAmountMinor === undefined ? undefined : lte(absoluteAmount, maxAmountMinor),
     // ponytail: substring search scans at personal-expense scale; upgrade to a pg_trgm GIN index if needed.
@@ -139,6 +144,7 @@ export async function listTransactions(
           ilike(transactions.description, searchPattern),
           ilike(transactions.merchant, searchPattern),
           ilike(transactions.notes, searchPattern),
+          sql`EXISTS (SELECT 1 FROM unnest(${transactions.tags}) AS tag_item WHERE tag_item ILIKE ${tagSearchPattern})`,
           inArray(
             transactions.categoryId,
             db.select({ id: categories.id }).from(categories).where(ilike(categories.name, searchPattern)),
@@ -350,7 +356,7 @@ export async function updateTransaction(
 /** Atomically updates both legs of a transfer (or a lone remaining leg). */
 export async function updateTransferLegs(
   legs: { id: string; amountMinor: number }[],
-  shared: { bookedOn: string; description: string | null; notes: string | null },
+  shared: { bookedOn: string; description: string | null; notes: string | null; tags?: string[] },
 ) {
   const now = new Date();
   await getDb().transaction(async (tx) => {
@@ -362,11 +368,22 @@ export async function updateTransferLegs(
           bookedOn: shared.bookedOn,
           description: shared.description,
           notes: shared.notes,
+          ...(shared.tags === undefined ? {} : { tags: shared.tags }),
           updatedAt: now,
         })
         .where(eq(transactions.id, leg.id));
     }
   });
+}
+
+/** Lists distinct tags currently used across accessible accounts, sorted alphabetically. */
+export async function listDistinctTags(userId: string): Promise<string[]> {
+  const rows = await getDb()
+    .selectDistinct({ tag: sql<string>`unnest(${transactions.tags})` })
+    .from(transactions)
+    .innerJoin(accounts, eq(transactions.accountId, accounts.id))
+    .where(accessibleAccountCondition(userId));
+  return rows.map((row) => row.tag).filter(Boolean).sort();
 }
 
 /** Permanently deletes a transaction after checking access. A transfer deletes both legs. */

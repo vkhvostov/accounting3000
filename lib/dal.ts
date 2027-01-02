@@ -25,12 +25,17 @@ import type {
   RuleTransactionType,
   SavedImportTemplate,
 } from "@/lib/import/types";
+import type { RecurringCadence } from "@/lib/planning";
+import { listUserApiTokens } from "@/lib/server/db/api-tokens";
+import { listCategoryBudgets } from "@/lib/server/db/budgets";
 import { findCategoryById, listCategories } from "@/lib/server/db/categories";
 import { listCategorizationRules } from "@/lib/server/db/categorization-rules";
 import { listCurrencies } from "@/lib/server/db/currencies";
 import { listImportTemplates } from "@/lib/server/db/import-templates";
+import { listAccessibleRecurring } from "@/lib/server/db/recurring";
 import type { CategoryRow, TransactionRow } from "@/lib/server/db/schema";
 import {
+  listDistinctTags,
   listTransactions,
   summarizeTransactionsByCategory,
   transactionTimeSeries,
@@ -46,10 +51,13 @@ import {
 import type {
   Account,
   AccountBalance,
+  ApiTokenSummary,
   Category,
+  CategoryBudget,
   CategoryTotalRow,
   Currency,
   ExchangeRateSnapshot,
+  RecurringTransaction,
   TimeSeriesRow,
   Transaction,
   TransactionPage,
@@ -109,6 +117,7 @@ function serializeTransaction(
     description: row.description,
     merchant: row.merchant,
     notes: row.notes,
+    tags: row.tags ?? [],
     bookedOn: row.bookedOn,
     occurredAt: row.occurredAt ? row.occurredAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
@@ -215,6 +224,7 @@ export async function getTransactionPage(options: {
   order?: "asc" | "desc";
   from?: string;
   to?: string;
+  tag?: string;
 }): Promise<TransactionPage> {
   const user = await requireUser();
   const { accountId, ...rest } = options;
@@ -314,6 +324,60 @@ export const getCategorizationRules = cache(async (): Promise<CategorizationRule
     transactionType: row.transactionType as RuleTransactionType,
     categoryId: row.categoryId,
     priority: row.priority,
+    createdAt: row.createdAt.toISOString(),
+  }));
+});
+
+/** Returns distinct tags currently used across accessible accounts. */
+export const getTransactionTags = cache(async (): Promise<string[]> => {
+  const user = await requireUser();
+  return listDistinctTags(user.id);
+});
+
+/** Returns household monthly category budgets (denominated in household base currency). */
+export const getCategoryBudgets = cache(async (): Promise<CategoryBudget[]> => {
+  await requireUser();
+  const rows = await listCategoryBudgets();
+  return rows.map((row) => ({
+    id: row.id,
+    categoryId: row.categoryId,
+    monthlyLimitMinor: row.monthlyLimitMinor,
+    updatedAt: row.updatedAt.toISOString(),
+  }));
+});
+
+/** Returns planned/recurring transactions on accessible accounts. */
+export const getRecurringTransactions = cache(async (): Promise<RecurringTransaction[]> => {
+  const user = await requireUser();
+  const rows = await listAccessibleRecurring(user.id);
+  return rows.map((row) => ({
+    id: row.id,
+    accountId: row.accountId,
+    toAccountId: row.toAccountId,
+    categoryId: row.categoryId,
+    type: row.type as TransactionType,
+    amountMinor: row.amountMinor,
+    description: row.description,
+    merchant: row.merchant,
+    notes: row.notes,
+    tags: row.tags ?? [],
+    cadence: row.cadence as RecurringCadence,
+    nextRunOn: row.nextRunOn,
+    autoPost: row.autoPost,
+    isActive: row.isActive,
+    lastRunOn: row.lastRunOn,
+  }));
+});
+
+/** Returns the current user's personal API/webhook token metadata (never raw secrets). */
+export const getApiTokens = cache(async (): Promise<ApiTokenSummary[]> => {
+  const user = await requireUser();
+  const rows = await listUserApiTokens(user.id);
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    defaultAccountId: row.defaultAccountId,
+    lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
   }));
 });

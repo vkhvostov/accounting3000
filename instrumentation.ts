@@ -1,6 +1,6 @@
-const SESSION_PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DAILY_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-/** Runs pending database migrations once on Node.js server boot and schedules stale session cleanup. */
+/** Runs pending database migrations once on Node.js server boot and schedules daily cleanup + auto-recurring posting. */
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
@@ -10,13 +10,20 @@ export async function register(): Promise<void> {
   await runMigrations();
 
   const { purgeStaleSessions } = await import("./lib/server/auth");
-  await purgeStaleSessions().catch((error) => {
-    console.error("Initial stale session purge failed:", error);
-  });
+  const { processDueAutoRecurring } = await import("./lib/server/db/recurring");
 
-  setInterval(() => {
-    void purgeStaleSessions().catch((error) => {
-      console.error("Scheduled stale session purge failed:", error);
+  const runMaintenance = async () => {
+    await purgeStaleSessions().catch((error) => {
+      console.error("Stale session purge failed:", error);
     });
-  }, SESSION_PURGE_INTERVAL_MS).unref();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    await processDueAutoRecurring(todayIso).catch((error) => {
+      console.error("Auto-recurring processing failed:", error);
+    });
+  };
+
+  await runMaintenance();
+  setInterval(() => {
+    void runMaintenance();
+  }, DAILY_MAINTENANCE_INTERVAL_MS).unref();
 }

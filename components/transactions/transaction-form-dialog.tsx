@@ -384,6 +384,10 @@ function TransactionForm(props: TransactionFormProps) {
     };
   });
 
+  const [tagsInput, setTagsInput] = useState(() =>
+    props.mode === "edit" ? (props.transaction.tags?.join(", ") ?? "") : "",
+  );
+
   const account = allAccounts.find((option) => option.id === values.accountId) ?? accounts[0];
   const minorUnit = account?.minorUnit ?? 2;
   const isTransfer = values.type === "transfer";
@@ -457,15 +461,20 @@ function TransactionForm(props: TransactionFormProps) {
                   description: submitted.description,
                   bookedOn: submitted.bookedOn,
                   notes: submitted.notes,
+                  tags: tagsInput,
                 })
               : await updateTransaction(
                   props.transaction.id,
-                  { ...editableFields(props.transaction), amountMinor: props.transaction.amountMinor },
-                  submitted,
+                  {
+                    ...editableFields(props.transaction),
+                    amountMinor: props.transaction.amountMinor,
+                    tags: props.transaction.tags ?? [],
+                  },
+                  { ...submitted, tags: tagsInput },
                 )
             : submitted.type === "transfer"
-              ? await createTransfer(accountId, submitted)
-              : await createTransaction(accountId, submitted);
+              ? await createTransfer(accountId, { ...submitted, tags: tagsInput })
+              : await createTransaction(accountId, { ...submitted, tags: tagsInput });
         if (result.success) {
           const description = transactionLabel(
             {
@@ -841,6 +850,17 @@ function TransactionForm(props: TransactionFormProps) {
             />
           )}
         </div>
+
+        <TextField
+          id={`${idPrefix}-tags`}
+          name="tags"
+          value={tagsInput}
+          onChange={(e) => setTagsInput(e.target.value)}
+          label={t("form.tags")}
+          type="text"
+          maxLength={200}
+          placeholder={t("form.tagsPlaceholder")}
+        />
 
         <div className="mb-[18px]">
           <label htmlFor={fieldId("notes")} className="mb-[7px] block text-[13px] font-semibold">
