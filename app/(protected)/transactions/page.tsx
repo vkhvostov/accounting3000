@@ -36,6 +36,7 @@ import {
   getArchivedAccounts,
   getCategories,
   getCurrencies,
+  getHouseholdMemberCount,
   getTransactionPage,
   notFoundOnMissingResource,
 } from "@/lib/dal";
@@ -127,6 +128,7 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
     activeAccounts,
     archivedAccounts,
     balanceMinor,
+    memberCount,
   ] = await Promise.all([
     getTranslations("transactions"),
     getFormatter(),
@@ -148,6 +150,7 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
           (balance) => balance.balanceMinor,
           () => null,
         ),
+    getHouseholdMemberCount(),
   ]).catch(notFoundOnMissingResource);
   // Past the last page (e.g. its only row was deleted) the last page is shown. A redirect would unmount the
   // deleted row's button before it moves the focus to the list heading.
@@ -174,7 +177,14 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
     [...activeAccountOptions, ...archivedAccounts.map(toAccountOption)].map((option) => [option.id, option]),
   );
   const pageAccountOption = account && (accountOptions.get(account.id) ?? toAccountOption(account));
-  const categoryOptions = activeCategories.map(({ id, name, types }) => ({ id, name, types }));
+  const categoryOptions = activeCategories.map(({ id, name, types, icon, color }) => ({
+    id,
+    name,
+    types,
+    icon,
+    color,
+  }));
+  const showAuthor = memberCount > 1;
   const money = (amountMinor: number, { currencyCode, minorUnit }: AccountOption, signDisplay?: "exceptZero") =>
     formatAmount(amountMinor, currencyCode, minorUnit, locale, signDisplay);
 
@@ -390,6 +400,9 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
                             <bdi>{tx.notes}</bdi>
                           </div>
                         )}
+                        {showAuthor && tx.createdByName && (
+                          <div className="hidden text-xs text-muted-foreground lg:block">{tx.createdByName}</div>
+                        )}
                         <div className="mt-0.5 text-xs wrap-anywhere text-muted-foreground sm:text-[13px] lg:hidden">
                           {!account && (
                             <>
@@ -400,6 +413,12 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
                           {category ? <bdi>{category.name}</bdi> : noCategoryLabel(tx)}
                           <span aria-hidden> · </span>
                           <time dateTime={tx.bookedOn}>{bookedOn(tx.bookedOn)}</time>
+                          {showAuthor && tx.createdByName && (
+                            <>
+                              <span aria-hidden> · </span>
+                              {tx.createdByName}
+                            </>
+                          )}
                         </div>
                       </td>
                       {!account && (
@@ -448,15 +467,13 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
                       </td>
                       <td className="py-[11px] ps-1 pe-2 sm:py-3.5 sm:pe-4">
                         <div className="flex justify-end gap-1.5">
-                          {/* The backend can't edit transfers; they are deleted and created again. */}
-                          {tx.type !== "transfer" && (
-                            <EditTransactionButton
-                              transaction={tx}
-                              account={txAccount}
-                              categories={categoryOptions}
-                              focusAfterDeleteId={LIST_HEADING_ID}
-                            />
-                          )}
+                          <EditTransactionButton
+                            transaction={tx}
+                            account={txAccount}
+                            transferAccount={otherLegAccount}
+                            categories={categoryOptions}
+                            focusAfterDeleteId={LIST_HEADING_ID}
+                          />
                           <DeleteTransactionButton
                             transactionId={tx.id}
                             description={description}

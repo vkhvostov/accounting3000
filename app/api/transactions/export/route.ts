@@ -2,8 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { getSessionUser } from "@/lib/server/auth";
 import { formatTransactionsCsv } from "@/lib/server/csv";
-import { findOwnedAccount } from "@/lib/server/db/accounts";
-import { findOwnedCategory } from "@/lib/server/db/categories";
+import { findAccessibleAccount } from "@/lib/server/db/accounts";
+import { findCategoryById } from "@/lib/server/db/categories";
 import { transactionsForExport } from "@/lib/server/db/transactions";
 import { MoneyRangeError, parseAnalyticsFilters } from "@/lib/server/validation";
 
@@ -34,10 +34,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    if (filters.accountId !== undefined && !(await findOwnedAccount(filters.accountId, user.id))) {
+    if (filters.accountId !== undefined && !(await findAccessibleAccount(filters.accountId, user.id))) {
       return NextResponse.json({ error: "Account not found" }, { status: 404 });
     }
-    if (filters.categoryId !== undefined && !(await findOwnedCategory(filters.categoryId, user.id))) {
+    if (filters.categoryId !== undefined && !(await findCategoryById(filters.categoryId))) {
       return NextResponse.json({ error: "Category not found" }, { status: 404 });
     }
 

@@ -115,6 +115,9 @@
     "greeting": "Вітаємо, <name>{displayName}</name>",
     "subtitle": "Ваш фінансовий огляд за {month}",
     "netTitle": "Чистий баланс цього місяця",
+    "netWorthTitle": "Загальний капітал",
+    "monthNet": "За цей місяць: {net}",
+    "manageAccounts": "Керувати",
     "vsLastMonth": "{change} порівняно з минулим місяцем",
     "summary": "Цього місяця ви отримали {income} і витратили {expenses}.",
     "noActivity": "Цього місяця ще немає доходів і витрат.",
@@ -319,10 +322,20 @@
     "totalBalance": "Загальний баланс",
     "empty": "Рахунків ще немає. Створіть перший.",
     "newAccount": "Новий рахунок",
+    "baseCurrency": "Базова валюта:",
+    "refreshRates": "Оновити курси валют",
+    "ratesDate": "Курси: {date}",
+    "shared": "Спільний",
+    "personal": "Особистий",
+    "excludedFromTotal": "Поза балансом",
     "types": {
       "checking": "Поточний",
       "savings": "Ощадний",
-      "cash": "Готівка"
+      "cash": "Готівка",
+      "credit_card": "Кредитна картка",
+      "investment": "Інвестиції",
+      "mortgage": "Іпотека",
+      "debt": "Борги"
     },
     "form": {
       "title": "Новий рахунок",
@@ -331,6 +344,8 @@
       "type": "Тип",
       "currency": "Валюта",
       "openingBalance": "Початковий баланс",
+      "isShared": "Спільний рахунок для сім’ї",
+      "includeInBalance": "Враховувати в загальному капіталі",
       "cancel": "Скасувати",
       "submit": "Створити рахунок",
       "submitting": "Створення…",
@@ -362,10 +377,19 @@
     "unarchive": "Відновити",
     "unarchiving": "Відновлення…",
     "actions": {
+      "reconcile": "Скоригувати баланс «{name}»",
       "edit": "Редагувати «{name}»",
       "archive": "Архівувати «{name}»",
       "unarchive": "Відновити {name}",
       "delete": "Видалити рахунок назавжди: {name}"
+    },
+    "reconcile": {
+      "title": "Корекція балансу «{name}»",
+      "description": "Поточний баланс — {balance}. Введіть фактичний залишок, щоб автоматично додати коригувальну операцію.",
+      "targetLabel": "Фактичний баланс ({currency})",
+      "defaultDescription": "Корекція балансу",
+      "submit": "Оновити баланс",
+      "saving": "Оновлення…"
     },
     "archiveDialog": {
       "title": "Архівувати <account>{name}</account>?",
@@ -376,6 +400,7 @@
     "announcements": {
       "created": "Рахунок «{name}» створено",
       "saved": "Зміни в «{name}» збережено",
+      "reconciled": "Баланс «{name}» скориговано",
       "archived": "Рахунок «{name}» архівовано",
       "restored": "Рахунок «{name}» відновлено",
       "deleted": "«{name}» видалено назавжди"
@@ -509,10 +534,13 @@
       "amount": "Сума ({currency})",
       "amountSent": "Сума списання ({currency})",
       "amountReceived": "Сума зарахування ({currency})",
+      "amountCalculatorHint": "Підтримує прості обчислення, напр. 12,50+4,20",
       "description": "Опис (необов’язково)",
       "descriptionPlaceholder": "Напр., продукти на тиждень",
       "merchant": "Продавець (необов’язково)",
       "date": "Дата",
+      "today": "Сьогодні",
+      "yesterday": "Вчора",
       "category": "Категорія (необов’язково)",
       "noCategory": "Без категорії",
       "transferNeedsTwoAccounts": "Для переказу потрібні принаймні два активні рахунки.",

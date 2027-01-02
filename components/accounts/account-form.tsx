@@ -27,29 +27,25 @@ import {
 
 type AccountFields = "name" | "type" | "currencyCode" | "openingBalance" | "institution" | "accountRef";
 
-// The field order on screen, used to focus the first invalid one.
 const FIELD_ORDER: AccountFields[] = ["name", "type", "currencyCode", "openingBalance", "institution", "accountRef"];
 
-// Errors are stored as codes, so they re-translate if the language changes.
 type FormState = {
   fieldErrors: Partial<Record<AccountFields, AccountErrorCode>>;
   error: "network" | "generic" | null;
 };
 
 const initialState: FormState = { fieldErrors: {}, error: null };
-
-// The backend's default account currency.
 const DEFAULT_CURRENCY = "EUR";
 
-/**
- * "New account" button that expands into the create-account form. On success
- * the server action refreshes the page, so the new account appears in the list.
- */
-export function CreateAccountForm({ currencies }: { currencies: Currency[] }) {
+export function CreateAccountForm({
+  currencies,
+  defaultCurrency = DEFAULT_CURRENCY,
+}: {
+  currencies: Currency[];
+  defaultCurrency?: string;
+}) {
   const t = useTranslations("accounts");
   const [isOpen, setIsOpen] = useState(false);
-  // Set when the form closes (Cancel or success), so keyboard focus returns to
-  // the button instead of falling back to <body>.
   const returnFocus = useRef(false);
 
   if (!isOpen) {
@@ -72,11 +68,11 @@ export function CreateAccountForm({ currencies }: { currencies: Currency[] }) {
     );
   }
 
-  // Unmounted on close, so reopening starts with empty values and no stale errors.
   return (
     <AccountForm
       mode="create"
       currencies={currencies}
+      defaultCurrency={defaultCurrency}
       onClose={() => {
         returnFocus.current = true;
         setIsOpen(false);
@@ -86,21 +82,18 @@ export function CreateAccountForm({ currencies }: { currencies: Currency[] }) {
 }
 
 type AccountFormProps = { onClose: () => void } & (
-  { mode: "create"; currencies: Currency[] } | { mode: "edit"; account: Account; minorUnit: number; editActions?: ReactNode }
+  | { mode: "create"; currencies: Currency[]; defaultCurrency?: string }
+  | { mode: "edit"; account: Account; minorUnit: number; canToggleSharing?: boolean; editActions?: ReactNode }
 );
 
-/**
- * The account form, shared by create (name, type, currency, opening balance)
- * and edit (name, type, opening balance, institution, account reference).
- * Validation, error display and focus handling are the same.
- */
 export function AccountForm(props: AccountFormProps) {
   const { mode, onClose } = props;
   const currencies = mode === "create" ? props.currencies : [];
+  const defaultCurrency = mode === "create" ? (props.defaultCurrency ?? DEFAULT_CURRENCY) : DEFAULT_CURRENCY;
+  const canToggleSharing = mode === "edit" ? (props.canToggleSharing ?? true) : true;
   const t = useTranslations("accounts");
   const locale = useLocale();
   const announce = useAnnounce();
-  // Unique per form: the create form and an edit form can be open at the same time.
   const idPrefix = useId();
   const fieldId = (name: AccountFields) => `${idPrefix}-${name}`;
 
@@ -109,8 +102,8 @@ export function AccountForm(props: AccountFormProps) {
       ? {
           name: "",
           type: "checking",
-          currencyCode: currencies.some((c) => c.code === DEFAULT_CURRENCY)
-            ? DEFAULT_CURRENCY
+          currencyCode: currencies.some((c) => c.code === defaultCurrency)
+            ? defaultCurrency
             : (currencies[0]?.code ?? ""),
           openingBalance: "",
           institution: "",
@@ -125,6 +118,11 @@ export function AccountForm(props: AccountFormProps) {
           accountRef: props.account.accountRef ?? "",
         },
   );
+  const [isShared, setIsShared] = useState<boolean>(mode === "edit" ? props.account.isShared : true);
+  const [includeInBalance, setIncludeInBalance] = useState<boolean>(
+    mode === "edit" ? props.account.includeInBalance : true,
+  );
+
   const field = (name: AccountFields) => ({
     name,
     value: values[name],
@@ -139,8 +137,17 @@ export function AccountForm(props: AccountFormProps) {
     mode === "edit" ? props.minorUnit : (currencies.find((c) => c.code === values.currencyCode)?.minorUnit ?? 2);
 
   const [{ fieldErrors, error }, submitAction, isPending] = useActionState(
-    async (_prev: FormState, submitted: Record<AccountFields, string>): Promise<FormState> => {
-      const errors = validateAccount(submitted, minorUnit, locale, mode, currencies.map((currency) => currency.code));
+    async (
+      _prev: FormState,
+      submitted: Record<AccountFields, string> & { isShared: boolean; includeInBalance: boolean },
+    ): Promise<FormState> => {
+      const errors = validateAccount(
+        submitted,
+        minorUnit,
+        locale,
+        mode,
+        currencies.map((currency) => currency.code),
+      );
       if (Object.keys(errors).length) return { fieldErrors: errors, error: null };
       try {
         const result =
@@ -150,16 +157,19 @@ export function AccountForm(props: AccountFormProps) {
                 type: submitted.type,
                 currencyCode: submitted.currencyCode,
                 openingBalance: submitted.openingBalance,
+                isShared: submitted.isShared,
+                includeInBalance: submitted.includeInBalance,
               })
             : await updateAccount(
                 props.account.id,
-                // What the form was opened with, so only fields the user changed are sent.
                 {
                   openingBalanceMinor: props.account.openingBalanceMinor,
                   name: props.account.name,
                   type: props.account.type,
                   institution: props.account.institution,
                   accountRef: props.account.accountRef,
+                  isShared: props.account.isShared,
+                  includeInBalance: props.account.includeInBalance,
                 },
                 {
                   openingBalance: submitted.openingBalance,
@@ -167,6 +177,8 @@ export function AccountForm(props: AccountFormProps) {
                   type: submitted.type,
                   institution: submitted.institution,
                   accountRef: submitted.accountRef,
+                  ...(canToggleSharing ? { isShared: submitted.isShared } : {}),
+                  includeInBalance: submitted.includeInBalance,
                 },
               );
         if (result.success) {
@@ -176,7 +188,6 @@ export function AccountForm(props: AccountFormProps) {
           onClose();
           return initialState;
         }
-        // Keep the first translatable code per field, as the auth forms do.
         const fieldErrors = Object.fromEntries(
           Object.entries(result.errors ?? {})
             .map(([field, codes]) => [field, codes.find(isAccountErrorCode)] as const)
@@ -189,28 +200,22 @@ export function AccountForm(props: AccountFormProps) {
               error: formErrorFor(result) === "network" ? "network" : "generic",
             };
       } catch {
-        // The action call itself failed (offline, Next server down).
         return { fieldErrors: {}, error: "network" };
       }
     },
     initialState,
   );
 
-  // Submitting through onSubmit rather than <form action>: React resets a form
-  // after every action, and the <select>s then show their first option while
-  // state still holds the user's choice, so a retry would send different values.
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    startTransition(() => submitAction(values));
+    startTransition(() => submitAction({ ...values, isShared, includeInBalance }));
   }
 
-  // After a failed submit, move keyboard focus to the first invalid field.
   useEffect(() => {
     const firstInvalid = FIELD_ORDER.find((name) => fieldErrors[name]);
     if (firstInvalid) document.getElementById(`${idPrefix}-${firstInvalid}`)?.focus();
   }, [fieldErrors, idPrefix]);
 
-  // Currency names in the user's language; the catalogue's names are English.
   const currencyNames = new Intl.DisplayNames(locale, { type: "currency" });
   const errorText = (code: AccountErrorCode) =>
     t(`errors.${code}`, { digits: minorUnit, example: (12.5).toFixed(minorUnit) });
@@ -221,7 +226,6 @@ export function AccountForm(props: AccountFormProps) {
       onSubmit={handleSubmit}
       noValidate
       aria-labelledby={headingId}
-      // bg-card, not bg-muted: red error text only reaches 4.5:1 contrast on the card colour.
       className="mt-2 basis-full rounded-[11px] border border-border bg-card p-5"
     >
       <fieldset disabled={isPending}>
@@ -289,9 +293,6 @@ export function AccountForm(props: AccountFormProps) {
           id={fieldId("openingBalance")}
           {...field("openingBalance")}
           label={t("form.openingBalance")}
-          // Text, not number: a number input submits "" for input it can't parse
-          // (e.g. "12."), which would silently save 0. The server parses the text
-          // and the currency decides how many decimals are allowed (JPY 0, KWD 3).
           type="text"
           dir="ltr"
           inputMode={minorUnit === 0 ? "numeric" : "decimal"}
@@ -305,7 +306,6 @@ export function AccountForm(props: AccountFormProps) {
             {...field("accountRef")}
             label={t("form.accountRef")}
             type="text"
-            // Account numbers and IBANs read left to right in every language.
             dir="ltr"
             autoComplete="off"
             maxLength={MAX_ACCOUNT_REF_LENGTH}
@@ -313,6 +313,28 @@ export function AccountForm(props: AccountFormProps) {
             error={fieldErrors.accountRef && errorText(fieldErrors.accountRef)}
           />
         )}
+
+        <div className="mb-5 flex flex-col gap-2.5 rounded-[10px] bg-muted/60 p-3.5 text-[13px]">
+          <label className="flex cursor-pointer items-center gap-2.5">
+            <input
+              type="checkbox"
+              checked={isShared}
+              disabled={!canToggleSharing}
+              onChange={(event) => setIsShared(event.target.checked)}
+              className="size-4 rounded border-input accent-primary"
+            />
+            <span className="font-medium">{t("form.isShared")}</span>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2.5">
+            <input
+              type="checkbox"
+              checked={includeInBalance}
+              onChange={(event) => setIncludeInBalance(event.target.checked)}
+              className="size-4 rounded border-input accent-primary"
+            />
+            <span className="font-medium">{t("form.includeInBalance")}</span>
+          </label>
+        </div>
 
         <div className="flex gap-3">
           <Button variant="outline" onClick={onClose}>

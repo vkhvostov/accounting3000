@@ -4,9 +4,11 @@ A lightweight, self-hosted personal and family finance tracker designed to run o
 
 ## Features
 
-- **Core ledger:** accounts (`checking`, `savings`, `cash`), categorized income & expenses, atomic cross-currency transfers, balances, and per-currency analytics.
-- **Data tools:** transaction search & filtering, JSON import, spreadsheet-safe CSV export, and interactive charts.
-- **Private self-hosting:** single production Next.js container + PostgreSQL 17, closed registration by default, CLI user creation, English & Ukrainian UI, light/dark themes, daily database backups, and a lightweight `/status` + `/api/health` check.
+- **Family ledger:** shared household categories, shared or personal accounts (`checking`, `savings`, `cash`, `credit_card`, `investment`, `mortgage`, `debt`), cross-member transfers, and author tracking.
+- **Multi-currency Net Worth:** household base currency with daily cached FX rates (including EUR, USD, UAH, and major currencies), family-wide overview dashboard, and one-click balance reconciliation.
+- **Fast mobile UX:** PWA installable from mobile browsers, Quick-Add form with inline expression calculator (`12.50+4.20`), 1-tap category pills, Today/Yesterday date chips, and editable transfers.
+- **Data tools:** transaction search & filtering, JSON import, spreadsheet-safe CSV export, and interactive per-currency charts.
+- **Private self-hosting:** single production Next.js container + PostgreSQL 17, closed registration by default, CLI user creation, English & Ukrainian UI, light/dark themes, daily database backups, and `/status` + `/api/health`.
 
 ## Architecture
 
@@ -111,6 +113,18 @@ erDiagram
         text symbol
         smallint minor_unit
     }
+    app_setting {
+        smallint id PK
+        text base_currency_code
+        timestamptz updated_at
+    }
+    exchange_rate {
+        text base_code PK
+        text quote_code PK
+        date rate_date
+        text rate
+        timestamptz fetched_at
+    }
     account {
         uuid id PK
         uuid user_id FK
@@ -118,12 +132,14 @@ erDiagram
         text type
         text currency_code
         bigint opening_balance_minor
+        boolean is_shared
+        boolean include_in_balance
         boolean is_archived
     }
     category {
         uuid id PK
         uuid user_id FK
-        text name
+        text name UK
         text icon
         text color
         text[] types

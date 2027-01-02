@@ -43,8 +43,7 @@ export function AccountSwitcher({
 
   function showAccount(event: ChangeEvent<HTMLSelectElement>) {
     const accountId = event.target.value;
-    // Before navigating: /transactions reads the cookie on the server when it has no accountId.
-    rememberAccount(accountId);
+    if (page === "transactions") rememberAccount(accountId);
     const params = new URLSearchParams(searchParams);
     params.delete("page");
     if (accountId === ALL_ACCOUNTS) params.delete("accountId");
@@ -68,7 +67,7 @@ export function AccountSwitcher({
           onChange={showAccount}
           className="w-full cursor-pointer appearance-none truncate rounded-[10px] border border-border bg-card py-[9px] ps-3.5 pe-9 text-xs sm:rounded-[11px] sm:py-2 sm:text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {page === "transactions" && <option value={ALL_ACCOUNTS}>{t("allAccounts")}</option>}
+          <option value={ALL_ACCOUNTS}>{t("allAccounts")}</option>
           {accounts.map((account) => (
             <option key={account.id} value={account.id}>
               {account.name}

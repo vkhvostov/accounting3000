@@ -1,8 +1,5 @@
 /**
  * Shared application types.
- *
- * Single source of truth for the authenticated user and serialized domain objects
- * passed between Server Components, Server Actions, and Client Components.
  */
 import type { AccountType, CategoryType, TransactionType } from "@/lib/validation";
 
@@ -25,12 +22,16 @@ export type ActionResponse = {
 /** A financial account. */
 export type Account = {
   id: string;
+  userId: string;
+  ownerName: string;
   name: string;
   type: AccountType;
   currencyCode: string;
   openingBalanceMinor: number;
   institution: string | null;
   accountRef: string | null;
+  isShared: boolean;
+  includeInBalance: boolean;
   isArchived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -42,16 +43,22 @@ export type AccountBalance = {
   currencyCode: string;
 };
 
-/**
- * A transaction. Its `type` decides the sign of `amountMinor`: expense negative,
- * income positive, transfer either (never 0). The two legs of a transfer share a
- * `transferGroupId`. `bookedOn` is a `YYYY-MM-DD` date.
- */
+/** Cached FX snapshot for a household base currency. */
+export type ExchangeRateSnapshot = {
+  baseCurrencyCode: string;
+  rateDate: string | null;
+  fetchedAt: string | null;
+  /** Number of quote-currency units equal to 1 base-currency unit. */
+  rates: Record<string, number>;
+};
+
+/** A transaction. */
 export type Transaction = {
   id: string;
   accountId: string;
   categoryId: string | null;
   createdById: string;
+  createdByName?: string;
   type: TransactionType;
   transferGroupId: string | null;
   /** List responses only: the account and amount of the transfer's other leg (null when deleted). */
@@ -81,6 +88,7 @@ export type TransactionSummaryRow = {
   type: TransactionType;
   totalMinor: number;
   count: number;
+  currencyCode?: string;
 };
 
 /** One row of time-series analytics: signed totals of one period in one currency. */
@@ -94,9 +102,9 @@ export type TimeSeriesRow = {
 };
 
 /** Category total row scoped to a currency, transfers excluded. */
-export type CategoryTotalRow = TransactionSummaryRow & { currencyCode: string };
+export type CategoryTotalRow = Omit<TransactionSummaryRow, "currencyCode"> & { currencyCode: string };
 
-/** A transaction category. */
+/** A household transaction category. */
 export type Category = {
   id: string;
   name: string;

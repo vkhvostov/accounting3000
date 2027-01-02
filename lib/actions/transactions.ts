@@ -8,14 +8,16 @@ import { z } from "zod";
 
 import { AppError, serverActionFailure } from "@/lib/action-errors";
 import { getAccount, getCurrencies, requireUser } from "@/lib/dal";
-import { findOwnedAccount } from "@/lib/server/db/accounts";
+import { findAccessibleAccount } from "@/lib/server/db/accounts";
 import {
   deleteTransaction as deleteTransactionRow,
+  findAccessibleTransaction,
   findCategoryTypes,
-  findOwnedTransaction,
+  findTransferLegs,
   insertTransaction,
   insertTransferLegs,
   updateTransaction as updateTransactionRow,
+  updateTransferLegs,
 } from "@/lib/server/db/transactions";
 import type { ActionResponse } from "@/lib/types";
 import {
@@ -80,7 +82,7 @@ export async function createTransaction(accountId: string, data: CreateTransacti
 
     const { type, description, bookedOn, categoryId, merchant, notes } = parsed.data;
     if (categoryId !== "") {
-      const category = await findCategoryTypes(categoryId, user.id);
+      const category = await findCategoryTypes(categoryId);
       if (!category || !category.types.includes(type)) {
         return {
           success: false,
@@ -107,6 +109,7 @@ export async function createTransaction(accountId: string, data: CreateTransacti
   }
 
   refresh();
+  revalidatePath("/dashboard");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction created" };
 }
@@ -147,11 +150,11 @@ export async function updateTransaction(
 
   try {
     const user = await requireUser();
-    const owned = await findOwnedTransaction(transactionId, user.id);
-    if (!owned) return { success: false, message: "Transaction not found", status: 404 };
-    const { transaction } = owned;
+    const accessible = await findAccessibleTransaction(transactionId, user.id);
+    if (!accessible) return { success: false, message: "Transaction not found", status: 404 };
+    const { transaction } = accessible;
     if (transaction.type === "transfer") {
-      return { success: false, message: "Transfers cannot be edited", status: 400 };
+      return { success: false, message: "Use updateTransfer for transfers", status: 400 };
     }
 
     const [account, currencies, locale] = await Promise.all([
@@ -169,7 +172,7 @@ export async function updateTransaction(
     if (Object.keys(body).length === 0) return { success: true, message: "No changes" };
 
     if (typeof body.categoryId === "string") {
-      const category = await findCategoryTypes(body.categoryId, user.id);
+      const category = await findCategoryTypes(body.categoryId);
       if (!category || !category.types.includes(transaction.type)) {
         return {
           success: false,
@@ -194,8 +197,93 @@ export async function updateTransaction(
   }
 
   refresh();
+  revalidatePath("/dashboard");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction updated" };
+}
+
+const UpdateTransferSchema = z.object({
+  amount: z.string(),
+  toAmount: z.string(),
+  description: CreateTransactionSchema.shape.description,
+  bookedOn: CreateTransactionSchema.shape.bookedOn,
+  notes: CreateTransactionSchema.shape.notes,
+});
+
+export type UpdateTransferInput = Record<keyof z.input<typeof UpdateTransferSchema>, string>;
+
+/** Atomically edits a transfer's amount(s), date, description, and notes across both legs. */
+export async function updateTransfer(transactionId: string, data: UpdateTransferInput): Promise<ActionResponse> {
+  if (!z.uuid().safeParse(transactionId).success) {
+    return { success: false, message: "Transaction not found", status: 404 };
+  }
+  const parsed = UpdateTransferSchema.safeParse({
+    amount: String(data.amount),
+    toAmount: String(data.toAmount ?? ""),
+    description: String(data.description),
+    bookedOn: String(data.bookedOn),
+    notes: String(data.notes),
+  });
+  if (!parsed.success) {
+    return {
+      success: false,
+      message: "Validation failed",
+      errors: z.flattenError(parsed.error).fieldErrors as Record<string, string[]>,
+    };
+  }
+
+  try {
+    const [user, currencies, locale] = await Promise.all([requireUser(), getCurrencies(), getLocale()]);
+    const accessible = await findAccessibleTransaction(transactionId, user.id);
+    if (!accessible || accessible.transaction.type !== "transfer" || !accessible.transaction.transferGroupId) {
+      return { success: false, message: "Transfer not found", status: 404 };
+    }
+
+    const legs = await findTransferLegs(accessible.transaction.transferGroupId, user.id);
+    if (legs.length === 0) return { success: false, message: "Transfer not found", status: 404 };
+
+    const sourceLeg = legs.find((leg) => leg.transaction.amountMinor < 0) ?? legs[0]!;
+    const destLeg = legs.find((leg) => leg.transaction.id !== sourceLeg.transaction.id);
+    const minorUnitOf = (code: string) => currencies.find((c) => c.code === code)?.minorUnit ?? 2;
+
+    const errors: Record<string, string[]> = {};
+    const primaryAmount = toPositiveMinorUnits(parsed.data.amount, minorUnitOf(sourceLeg.currencyCode), locale);
+    if (typeof primaryAmount === "string") errors.amount = [primaryAmount];
+
+    const crossCurrency = destLeg !== undefined && destLeg.currencyCode !== sourceLeg.currencyCode;
+    const secondaryAmount =
+      !destLeg
+        ? primaryAmount
+        : crossCurrency
+          ? toPositiveMinorUnits(parsed.data.toAmount, minorUnitOf(destLeg.currencyCode), locale)
+          : primaryAmount;
+    if (crossCurrency && typeof secondaryAmount === "string") errors.toAmount = [secondaryAmount];
+
+    if (Object.keys(errors).length > 0 || typeof primaryAmount === "string" || typeof secondaryAmount === "string") {
+      return { success: false, message: "Validation failed", errors };
+    }
+
+    const legUpdates =
+      destLeg === undefined
+        ? [{ id: sourceLeg.transaction.id, amountMinor: sourceLeg.transaction.amountMinor < 0 ? -primaryAmount : primaryAmount }]
+        : [
+            { id: sourceLeg.transaction.id, amountMinor: -primaryAmount },
+            { id: destLeg.transaction.id, amountMinor: secondaryAmount },
+          ];
+
+    await updateTransferLegs(legUpdates, {
+      bookedOn: parsed.data.bookedOn,
+      description: parsed.data.description || null,
+      notes: parsed.data.notes || null,
+    });
+  } catch (error) {
+    return serverActionFailure(error, "updateTransfer");
+  }
+
+  refresh();
+  revalidatePath("/dashboard");
+  revalidatePath("/analytics");
+  return { success: true, message: "Transfer updated" };
 }
 
 const CreateTransferSchema = z.object({
@@ -207,7 +295,7 @@ const CreateTransferSchema = z.object({
 
 export type CreateTransferInput = Record<"amount" | "toAmount" | keyof z.input<typeof CreateTransferSchema>, string>;
 
-/** Moves money between two active owned accounts in one atomic statement. */
+/** Moves money between any two active accessible accounts in one atomic statement. */
 export async function createTransfer(fromAccountId: string, data: CreateTransferInput): Promise<ActionResponse> {
   if (!z.uuid().safeParse(fromAccountId).success) {
     return { success: false, message: "Account not found", status: 404 };
@@ -224,10 +312,10 @@ export async function createTransfer(fromAccountId: string, data: CreateTransfer
   if (String(data.toAccountId) === fromAccountId) errors.toAccountId = ["toAccountInvalid"];
 
   try {
-    const [user, fromAccount, toAccount, currencies] = await Promise.all([
-      requireUser(),
+    const user = await requireUser();
+    const [fromAccount, toAccount, currencies] = await Promise.all([
       getAccount(fromAccountId),
-      parsed.success ? findOwnedAccount(parsed.data.toAccountId, (await requireUser()).id) : undefined,
+      parsed.success ? findAccessibleAccount(parsed.data.toAccountId, user.id) : undefined,
       getCurrencies(),
     ]);
     if (parsed.success && !toAccount) errors.toAccountId = ["toAccountInvalid"];
@@ -276,6 +364,7 @@ export async function createTransfer(fromAccountId: string, data: CreateTransfer
   }
 
   refresh();
+  revalidatePath("/dashboard");
   return { success: true, message: "Transfer created" };
 }
 
@@ -286,15 +375,16 @@ export async function deleteTransaction(transactionId: string): Promise<ActionRe
 
   try {
     const user = await requireUser();
-    const owned = await findOwnedTransaction(transactionId, user.id);
-    if (owned) {
-      await deleteTransactionRow(owned.transaction);
+    const accessible = await findAccessibleTransaction(transactionId, user.id);
+    if (accessible) {
+      await deleteTransactionRow(accessible.transaction);
     }
   } catch (error) {
     return serverActionFailure(error, "deleteTransaction");
   }
 
   refresh();
+  revalidatePath("/dashboard");
   revalidatePath("/analytics");
   return { success: true, message: "Transaction deleted" };
 }
