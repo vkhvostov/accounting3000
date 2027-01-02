@@ -17,9 +17,20 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { matchCategorizationRule } from "../../import/rules";
+import type {
+  CategorizationRule,
+  ImportPreviewRow,
+  ImportPreviewSummary,
+  NormalizedImportRow,
+  RuleMatchField,
+  RuleTransactionType,
+} from "../../import/types";
+import { computeImportHashes } from "../import-fingerprint";
 import type { TransactionImport } from "../transaction-import";
 import { toSafeMoneyNumber, type AnalyticsFilters, type Granularity } from "../validation";
 import { accessibleAccountCondition } from "./accounts";
+import { listCategorizationRules } from "./categorization-rules";
 import { getDb } from "./client";
 import { accounts, appUsers, categories, currencies, transactions, type NewTransaction, type TransactionRow } from "./schema";
 
@@ -406,5 +417,284 @@ export async function importTransactionsBatch(
     }
     const inserted = await tx.insert(transactions).values(entries).returning({ id: transactions.id });
     return { imported: inserted.length };
+  });
+}
+
+const DEFAULT_IMPORT_CATEGORY_COLORS = [
+  "#2563EB",
+  "#16A34A",
+  "#D97706",
+  "#9333EA",
+  "#DC2626",
+  "#0891B2",
+  "#DB2777",
+  "#4F46E5",
+];
+
+/**
+ * Evaluates deduplication (exact `import_hash` + possible manual `(bookedOn, amountMinor)` matches)
+ * and household auto-categorization rules without writing to PostgreSQL.
+ */
+export async function previewNormalizedImport(
+  accountId: string,
+  userId: string,
+  rows: NormalizedImportRow[],
+  sourceNamespace: string,
+): Promise<ImportPreviewSummary | { status: number; error: string }> {
+  const db = getDb();
+  const [account] = await db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), accessibleAccountCondition(userId)))
+    .limit(1);
+  if (!account) return { status: 404, error: "Account not found" };
+  if (account.isArchived) return { status: 409, error: "Account is archived. Restore it before making changes." };
+
+  if (rows.length === 0) {
+    return {
+      rows: [],
+      newCount: 0,
+      duplicateCount: 0,
+      possibleDuplicateCount: 0,
+      autoCategorizedCount: 0,
+      newCategories: [],
+    };
+  }
+
+  const hashes = computeImportHashes(rows, sourceNamespace);
+  const dates = rows.map((row) => row.bookedOn).sort();
+  const minDate = dates[0]!;
+  const maxDate = dates[dates.length - 1]!;
+
+  const [existingHashRows, existingManualRows, categoryRows, ruleRows] = await Promise.all([
+    db
+      .select({ importHash: transactions.importHash })
+      .from(transactions)
+      .where(and(eq(transactions.accountId, account.id), inArray(transactions.importHash, hashes))),
+    db
+      .select({ bookedOn: transactions.bookedOn, amountMinor: transactions.amountMinor })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.accountId, account.id),
+          isNull(transactions.importHash),
+          gte(transactions.bookedOn, minDate),
+          lte(transactions.bookedOn, maxDate),
+        ),
+      ),
+    db.select({ id: categories.id, name: categories.name, types: categories.types }).from(categories),
+    listCategorizationRules(),
+  ]);
+
+  const existingHashes = new Set(existingHashRows.flatMap((row) => (row.importHash ? [row.importHash] : [])));
+  const manualKeys = new Set(existingManualRows.map((row) => `${row.bookedOn}|${row.amountMinor}`));
+  const categoriesByLowerName = new Map(
+    categoryRows.map((cat) => [cat.name.toLowerCase(), { id: cat.id, name: cat.name, types: cat.types as ("expense" | "income")[] }]),
+  );
+  const categoriesById = new Map(
+    categoryRows.map((cat) => [cat.id, { id: cat.id, name: cat.name, types: cat.types as ("expense" | "income")[] }]),
+  );
+  const rules: CategorizationRule[] = ruleRows.map((row) => ({
+    id: row.id,
+    pattern: row.pattern,
+    matchField: row.matchField as RuleMatchField,
+    transactionType: row.transactionType as RuleTransactionType,
+    categoryId: row.categoryId,
+    priority: row.priority,
+    createdAt: row.createdAt.toISOString(),
+  }));
+
+  const seenHashesInBatch = new Set<string>();
+  const newCategorySet = new Set<string>();
+  let newCount = 0;
+  let duplicateCount = 0;
+  let possibleDuplicateCount = 0;
+  let autoCategorizedCount = 0;
+
+  const previewRows: ImportPreviewRow[] = rows.map((row, index) => {
+    const importHash = hashes[index]!;
+    const isDuplicate = existingHashes.has(importHash) || seenHashesInBatch.has(importHash);
+    seenHashesInBatch.add(importHash);
+    const isPossibleManualDuplicate = !isDuplicate && manualKeys.has(`${row.bookedOn}|${row.amountMinor}`);
+
+    let resolvedCategoryId: string | null = null;
+    let resolvedCategoryName: string | null = null;
+    let categorySource: ImportPreviewRow["categorySource"] = "none";
+
+    const rawCategory = row.categoryName?.trim() || null;
+    if (rawCategory) {
+      const existing = categoriesByLowerName.get(rawCategory.toLowerCase());
+      if (existing) {
+        resolvedCategoryId = existing.id;
+        resolvedCategoryName = existing.name;
+        categorySource = "source";
+      } else {
+        resolvedCategoryName = rawCategory;
+        categorySource = "new";
+        if (!isDuplicate) newCategorySet.add(rawCategory);
+      }
+    } else {
+      const ruleMatch = matchCategorizationRule(row, rules, categoriesById);
+      if (ruleMatch) {
+        resolvedCategoryId = ruleMatch.id;
+        resolvedCategoryName = ruleMatch.name;
+        categorySource = "rule";
+        if (!isDuplicate) autoCategorizedCount++;
+      }
+    }
+
+    if (isDuplicate) duplicateCount++;
+    else {
+      newCount++;
+      if (isPossibleManualDuplicate) possibleDuplicateCount++;
+    }
+
+    return {
+      ...row,
+      importHash,
+      isDuplicate,
+      isPossibleManualDuplicate,
+      resolvedCategoryId,
+      resolvedCategoryName,
+      categorySource,
+    };
+  });
+
+  return {
+    rows: previewRows,
+    newCount,
+    duplicateCount,
+    possibleDuplicateCount,
+    autoCategorizedCount,
+    newCategories: [...newCategorySet].sort(),
+  };
+}
+
+export type CommitImportItem = {
+  importHash: string;
+  type: "expense" | "income";
+  amountMinor: number;
+  bookedOn: string;
+  occurredAt: string | null;
+  description: string | null;
+  merchant: string | null;
+  notes: string | null;
+  categoryId: string | null;
+  categoryName: string | null;
+};
+
+/**
+ * Atomically commits normalized import rows into a locked account, skipping any already-imported hashes
+ * and optionally creating missing household categories referenced by the import source.
+ */
+export async function commitNormalizedImport(
+  accountId: string,
+  userId: string,
+  items: CommitImportItem[],
+  options: { createMissingCategories: boolean },
+): Promise<{ imported: number; skippedDuplicates: number; createdCategories: number } | { status: number; error: string }> {
+  return getDb().transaction(async (tx) => {
+    const [account] = await tx
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.id, accountId), accessibleAccountCondition(userId)))
+      .limit(1)
+      .for("update");
+    if (!account) return { status: 404, error: "Account not found" };
+    if (account.isArchived) return { status: 409, error: "Account is archived. Restore it before making changes." };
+
+    if (items.length === 0) {
+      return { imported: 0, skippedDuplicates: 0, createdCategories: 0 };
+    }
+
+    const candidateHashes = [...new Set(items.map((item) => item.importHash))];
+    const existingHashRows = await tx
+      .select({ importHash: transactions.importHash })
+      .from(transactions)
+      .where(and(eq(transactions.accountId, account.id), inArray(transactions.importHash, candidateHashes)));
+    const existingHashes = new Set(existingHashRows.flatMap((row) => (row.importHash ? [row.importHash] : [])));
+
+    const existingCategories = await tx
+      .select({ id: categories.id, name: categories.name, types: categories.types })
+      .from(categories)
+      .for("share");
+    const categoriesById = new Map(existingCategories.map((cat) => [cat.id, { ...cat, types: [...cat.types] }]));
+    const categoriesByLowerName = new Map(
+      existingCategories.map((cat) => [cat.name.toLowerCase(), categoriesById.get(cat.id)!]),
+    );
+
+    const seenInCommit = new Set<string>();
+    const toInsert: NewTransaction[] = [];
+    let skippedDuplicates = 0;
+    let createdCategories = 0;
+
+    for (const item of items) {
+      if (existingHashes.has(item.importHash) || seenInCommit.has(item.importHash)) {
+        skippedDuplicates++;
+        continue;
+      }
+      seenInCommit.add(item.importHash);
+
+      let categoryId: string | null = null;
+      if (item.categoryId && categoriesById.has(item.categoryId)) {
+        const cat = categoriesById.get(item.categoryId)!;
+        if (!cat.types.includes(item.type)) {
+          cat.types.push(item.type);
+          await tx.update(categories).set({ types: cat.types }).where(eq(categories.id, cat.id));
+        }
+        categoryId = cat.id;
+      } else if (item.categoryName && item.categoryName.trim().length > 0) {
+        const trimmedName = item.categoryName.trim();
+        const existing = categoriesByLowerName.get(trimmedName.toLowerCase());
+        if (existing) {
+          if (!existing.types.includes(item.type)) {
+            existing.types.push(item.type);
+            await tx.update(categories).set({ types: existing.types }).where(eq(categories.id, existing.id));
+          }
+          categoryId = existing.id;
+        } else if (options.createMissingCategories) {
+          const color =
+            DEFAULT_IMPORT_CATEGORY_COLORS[(existingCategories.length + createdCategories) % DEFAULT_IMPORT_CATEGORY_COLORS.length]!;
+          const [created] = await tx
+            .insert(categories)
+            .values({
+              userId,
+              name: trimmedName,
+              icon: "tag",
+              color,
+              types: [item.type],
+            })
+            .returning({ id: categories.id, name: categories.name, types: categories.types });
+          if (created) {
+            const entry = { ...created, types: [...created.types] };
+            categoriesById.set(entry.id, entry);
+            categoriesByLowerName.set(entry.name.toLowerCase(), entry);
+            categoryId = entry.id;
+            createdCategories++;
+          }
+        }
+      }
+
+      toInsert.push({
+        accountId: account.id,
+        createdById: userId,
+        categoryId,
+        type: item.type,
+        amountMinor: item.amountMinor,
+        bookedOn: item.bookedOn,
+        occurredAt: item.occurredAt ? new Date(item.occurredAt) : null,
+        description: item.description,
+        merchant: item.merchant,
+        notes: item.notes,
+        importHash: item.importHash,
+      });
+    }
+
+    if (toInsert.length === 0) {
+      return { imported: 0, skippedDuplicates, createdCategories };
+    }
+
+    const inserted = await tx.insert(transactions).values(toInsert).returning({ id: transactions.id });
+    return { imported: inserted.length, skippedDuplicates, createdCategories };
   });
 }
