@@ -153,5 +153,22 @@ erDiagram
         uuid transfer_group_id "nullable"
         bigint amount_minor
         date booked_on
+        text import_hash "nullable, unique per account"
+    }
+    import_template {
+        uuid id PK
+        text name UK
+        text format
+        jsonb config
+        uuid created_by_id FK
+    }
+    categorization_rule {
+        uuid id PK
+        text pattern
+        text match_field
+        text transaction_type
+        uuid category_id FK
+        integer priority
+        uuid created_by_id FK
     }
 ```

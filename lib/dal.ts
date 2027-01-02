@@ -18,8 +18,17 @@ import {
   sumTransactions,
   type AccountWithOwnerRow,
 } from "@/lib/server/db/accounts";
+import type {
+  CategorizationRule,
+  CsvTemplateConfig,
+  RuleMatchField,
+  RuleTransactionType,
+  SavedImportTemplate,
+} from "@/lib/import/types";
 import { findCategoryById, listCategories } from "@/lib/server/db/categories";
+import { listCategorizationRules } from "@/lib/server/db/categorization-rules";
 import { listCurrencies } from "@/lib/server/db/currencies";
+import { listImportTemplates } from "@/lib/server/db/import-templates";
 import type { CategoryRow, TransactionRow } from "@/lib/server/db/schema";
 import {
   listTransactions,
@@ -279,6 +288,35 @@ async function verifyAccessibleAnalyticsResources(userId: string, filters: Analy
     if (!(await findCategoryById(filters.categoryId))) throw new AppError(404, "Category not found");
   }
 }
+
+/** Returns household-shared saved CSV import templates. */
+export const getImportTemplates = cache(async (): Promise<SavedImportTemplate[]> => {
+  await requireUser();
+  const rows = await listImportTemplates();
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    format: "csv",
+    config: row.config as unknown as CsvTemplateConfig,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }));
+});
+
+/** Returns household-shared auto-categorization rules ordered by priority. */
+export const getCategorizationRules = cache(async (): Promise<CategorizationRule[]> => {
+  await requireUser();
+  const rows = await listCategorizationRules();
+  return rows.map((row) => ({
+    id: row.id,
+    pattern: row.pattern,
+    matchField: row.matchField as RuleMatchField,
+    transactionType: row.transactionType as RuleTransactionType,
+    categoryId: row.categoryId,
+    priority: row.priority,
+    createdAt: row.createdAt.toISOString(),
+  }));
+});
 
 /** Renders the 404 page when a URL-addressed resource is missing or malformed. */
 export function notFoundOnMissingResource(error: unknown): never {

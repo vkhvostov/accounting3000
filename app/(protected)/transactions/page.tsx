@@ -37,6 +37,7 @@ import {
   getCategories,
   getCurrencies,
   getHouseholdMemberCount,
+  getImportTemplates,
   getTransactionPage,
   notFoundOnMissingResource,
 } from "@/lib/dal";
@@ -129,6 +130,7 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
     archivedAccounts,
     balanceMinor,
     memberCount,
+    savedTemplates,
   ] = await Promise.all([
     getTranslations("transactions"),
     getFormatter(),
@@ -151,6 +153,7 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
           () => null,
         ),
     getHouseholdMemberCount(),
+    getImportTemplates(),
   ]).catch(notFoundOnMissingResource);
   // Past the last page (e.g. its only row was deleted) the last page is shown. A redirect would unmount the
   // deleted row's button before it moves the focus to the list heading.
@@ -231,7 +234,13 @@ export default async function TransactionsPage({ searchParams }: SearchParams) {
 
       {activeAccountOptions.length > 0 && (
         <div className="mb-4 flex w-fit flex-wrap items-center gap-3">
-          <ImportTransactionsButton key={account?.id ?? "all"} accounts={activeAccountOptions} selectedAccountId={account?.isArchived ? undefined : account?.id} />
+          <ImportTransactionsButton
+            key={account?.id ?? "all"}
+            accounts={activeAccountOptions}
+            categories={categoryOptions}
+            savedTemplates={savedTemplates}
+            selectedAccountId={account?.isArchived ? undefined : account?.id}
+          />
           {!account?.isArchived && activeAccountOptions.length > 0 && (
             <LiveStatusProvider>
               <NewTransactionButton

@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
 
+import { CategorizationRulesSection } from "@/components/categories/categorization-rules-section";
 import { CategoryIcon } from "@/components/categories/category-icon";
 import { NewCategoryButton } from "@/components/categories/category-form-dialog";
 import { CategoryTileActions } from "@/components/categories/category-tile-actions";
 import { Card } from "@/components/ui/card";
 import { LiveStatusProvider } from "@/components/ui/live-status";
-import { getCategories } from "@/lib/dal";
+import { getCategories, getCategorizationRules } from "@/lib/dal";
 import { HEX_COLOR_PATTERN, readableOn, type CategoryType } from "@/lib/validation";
 
 const TYPE_BADGE: Record<CategoryType, string> = {
@@ -26,7 +27,12 @@ export async function generateMetadata(): Promise<Metadata> {
  * as tags.
  */
 export default async function CategoriesPage() {
-  const [t, locale, categories] = await Promise.all([getTranslations("categories"), getLocale(), getCategories()]);
+  const [t, locale, categories, rules] = await Promise.all([
+    getTranslations("categories"),
+    getLocale(),
+    getCategories(),
+    getCategorizationRules(),
+  ]);
 
   const byName = new Intl.Collator(locale).compare;
   const sortedCategories = categories.toSorted((a, b) => byName(a.name, b.name));
@@ -97,6 +103,8 @@ export default async function CategoriesPage() {
             </ul>
           </Card>
         )}
+
+        <CategorizationRulesSection categories={sortedCategories} rules={rules} />
       </div>
     </LiveStatusProvider>
   );

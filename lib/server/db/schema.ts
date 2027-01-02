@@ -5,6 +5,8 @@ import {
   check,
   date,
   index,
+  integer,
+  jsonb,
   pgTable,
   primaryKey,
   smallint,
@@ -154,6 +156,8 @@ export const transactions = pgTable(
     // YYYY-MM-DD: date used for filtering and reports.
     bookedOn: date("booked_on").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }),
+    // Deterministic fingerprint for imported transactions; null for manual entries.
+    importHash: text("import_hash"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -167,8 +171,58 @@ export const transactions = pgTable(
     index("transaction_transfer_group_id_idx").on(table.transferGroupId),
     index("transaction_account_booked_on_idx").on(table.accountId, table.bookedOn),
     index("transaction_category_id_idx").on(table.categoryId),
+    uniqueIndex("transaction_account_import_hash_unique")
+      .on(table.accountId, table.importHash)
+      .where(sql`${table.importHash} IS NOT NULL`),
   ],
 );
 
 export type TransactionRow = typeof transactions.$inferSelect;
 export type NewTransaction = typeof transactions.$inferInsert;
+
+/** Household-shared custom import templates (e.g. saved CSV column mappings for any bank). */
+export const importTemplates = pgTable(
+  "import_template",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    name: text("name").notNull(),
+    format: text("format").notNull().default("csv"),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+    createdById: uuid("created_by_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("import_template_name_unique").on(sql`lower(${table.name})`)],
+);
+
+export type ImportTemplateRow = typeof importTemplates.$inferSelect;
+export type NewImportTemplate = typeof importTemplates.$inferInsert;
+
+/** Household-shared auto-categorization rules applied during import and batch categorization. */
+export const categorizationRules = pgTable(
+  "categorization_rule",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    pattern: text("pattern").notNull(),
+    matchField: text("match_field").notNull().default("any"),
+    transactionType: text("transaction_type").notNull().default("any"),
+    categoryId: uuid("category_id")
+      .notNull()
+      .references(() => categories.id, { onDelete: "cascade" }),
+    priority: integer("priority").notNull().default(0),
+    createdById: uuid("created_by_id")
+      .notNull()
+      .references(() => appUsers.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("categorization_rule_match_field_valid", sql`${table.matchField} IN ('any', 'merchant', 'description')`),
+    check("categorization_rule_tx_type_valid", sql`${table.transactionType} IN ('any', 'expense', 'income')`),
+    index("categorization_rule_category_id_idx").on(table.categoryId),
+  ],
+);
+
+export type CategorizationRuleRow = typeof categorizationRules.$inferSelect;
+export type NewCategorizationRule = typeof categorizationRules.$inferInsert;
